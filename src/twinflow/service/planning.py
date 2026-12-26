@@ -130,6 +130,10 @@ def _route(
 
 
 def _add_erp_routes(router: APIRouter, routes: PlanningRoutes) -> None:
+    @_route(router, "GET", "/erp/schema", "erp_schema")
+    async def erp_schema(request: Request) -> Response:
+        return await routes.call("erp_schema", request, {})
+
     @_route(router, "POST", "/erp/validate", "validate_snapshot")
     async def validate_snapshot(request: Request, body: m.SnapshotInput) -> Response:
         return await routes.call("validate_snapshot", request, _dump(body))
@@ -140,6 +144,10 @@ def _add_erp_routes(router: APIRouter, routes: PlanningRoutes) -> None:
 
 
 def _add_plan_routes(router: APIRouter, routes: PlanningRoutes) -> None:
+    @_route(router, "GET", "/planning/capabilities", "describe_capabilities")
+    async def describe_capabilities(request: Request) -> Response:
+        return await routes.call("describe_capabilities", request, {})
+
     @_route(router, "POST", "/plans/portfolio", "solve_portfolio")
     async def solve_portfolio(request: Request, body: m.SolvePortfolioInput) -> Response:
         return await routes.call("solve_portfolio", request, _dump(body))

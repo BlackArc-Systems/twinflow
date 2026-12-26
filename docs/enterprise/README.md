@@ -1,6 +1,6 @@
 # Twinflow enterprise workspace
 
-This directory documents the integrated local decision workspace. Start with the [roadmap](../enterprise-roadmap.md) for stable RM-01 through RM-10 goals, then use the [build playbook](../enterprise-build-playbook.md) for design rationale. [BUILD-STATUS.md](BUILD-STATUS.md) is the current implementation and readiness view. Release history and migration notes are in the root [CHANGELOG](../../CHANGELOG.md).
+This directory documents the integrated local decision workspace. Start with the [roadmap](../enterprise-roadmap.md) for stable RM-01 through RM-10 goals, then use the [build playbook](../enterprise-build-playbook.md) for design rationale. [BUILD-STATUS.md](BUILD-STATUS.md) is the current implementation and readiness view. Release history and migration notes are in the root [CHANGELOG](../../CHANGELOG.md). The [enterprise release roadmap](ENTERPRISE-RELEASE-ROADMAP.md) covers the work required for an enterprise release.
 
 ## Start locally
 
@@ -24,10 +24,12 @@ If port 8000 is already in use, start the API with `--port 8010` and run the UI 
 `TWINFLOW_API_TARGET=http://127.0.0.1:8010 npm run dev` so the development proxy reaches
 the twinflow service and not whatever else owns port 8000.
 
-The SDK and REST share the `/api/workspace` contract; MCP runs the same tool catalogue and guard in process. MCP is served by the same app at `/mcp` (stateless streamable HTTP, bearer token) and over stdio with `python -m twinflow.mcp.server --workspace-root DIR`. Callers authenticate with named tokens from `TWINFLOW_TOKENS_FILE` (`twinflow admin token new --caller ID --scopes read,plan`). MCP does not provide approval or delivery tools. See the [agent guide](AGENT-GUIDE.md#mcp) and the [ERP schema](ERP-SCHEMA.md).
+The SDK and REST share the `/api/workspace` contract; MCP runs the same tool catalogue and guard in process. MCP is served by the same app at `/mcp` (stateless streamable HTTP, bearer token) and over stdio with `python -m twinflow.mcp.server --workspace-root DIR`. Callers authenticate with named tokens from `TWINFLOW_TOKENS_FILE` (`twinflow admin token new --caller ID --scopes read,plan`). MCP does not provide approval or delivery tools. See the [agent guide](AGENT-GUIDE.md#mcp), [ERP integration guide](ERP-INTEGRATION.md) and the [ERP schema](ERP-SCHEMA.md).
 
 ## Operator navigation
 
+- **Operations:** open the workspace homepage for recent runs, projects, and entry points for scheduling, scenario comparison, integrations, and action review.
+- **Integrations:** authenticate the browser tab, find API and MCP endpoints, validate an ERP snapshot, download schemas, and inspect installed solvers, adapters, and modules.
 - **Discover:** `GET /api/workspace/capabilities`, `/schema`, `/examples`, and `/tool-contracts`.
 - **Build or import:** use the UI import dialog, `POST /api/workspace/drafts` for facts and questions, then `/drafts/{id}/answers`, `/validate`, and `POST /scenarios`.
 - **Inspect and branch:** list scenarios, export `/scenarios/{id}/export`, and create a validated child with `/scenarios/{id}/branch`.

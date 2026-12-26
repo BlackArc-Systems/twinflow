@@ -34,7 +34,10 @@ import { StackSwitch } from "./StackSwitch";
 import { StatePicker } from "./StatePicker";
 import { WhatIfPicker } from "./WhatIfPicker";
 
-export function NewRunPage(props: { projectId: string | null }) {
+export function NewRunPage(props: {
+  projectId: string | null;
+  request?: "forecast";
+}) {
   const rows = useQuery({ queryKey: ["projects"], queryFn: projectsApi.list });
   const openId =
     props.projectId ??
@@ -66,9 +69,10 @@ export function NewRunPage(props: { projectId: string | null }) {
       )}
       {project.data && (
         <RunPanel
-          key={project.data.id}
+          key={`${project.data.id}/${props.request ?? ""}`}
           project={project.data}
           projects={rows.data ?? []}
+          request={props.request}
         />
       )}
     </section>
@@ -78,10 +82,16 @@ export function NewRunPage(props: { projectId: string | null }) {
 function RunPanel(props: {
   project: Project;
   projects: { id: string; label: string }[];
+  request?: "forecast";
 }) {
   const { project } = props;
   const cache = useQueryClient();
-  const [form, setForm] = useState<RunForm>(() => initialForm(project));
+  const [form, setForm] = useState<RunForm>(() => {
+    const initial = initialForm(project);
+    return props.request
+      ? withRequest(initial, props.request, project)
+      : initial;
+  });
   const [started, setStarted] = useState<RunJob[] | null>(null);
   // The number editor's unsaved edit: typed text by path, its name, ticked or not.
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -208,7 +218,12 @@ function RunPanel(props: {
             <select
               className="ws-in"
               value={project.id}
-              onChange={(e) => navigate("new-run", { project: e.target.value })}
+              onChange={(e) =>
+                navigate("new-run", {
+                  project: e.target.value,
+                  request: props.request,
+                })
+              }
             >
               {props.projects.map((p) => (
                 <option key={p.id} value={p.id}>

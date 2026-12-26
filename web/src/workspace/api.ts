@@ -94,6 +94,34 @@ export interface Example {
   domain?: string;
 }
 
+export interface ErpValidationReport {
+  snapshot_digest: string | null;
+  hard_count: number;
+  soft_count: number;
+  validity: "provisional";
+  issues: {
+    severity: "hard" | "soft";
+    code: string;
+    path: string;
+    message: string;
+    lineage: { table: string; key: string[] } | null;
+  }[];
+}
+
+export interface PlanningCapabilities {
+  schema_version: string;
+  mode: string;
+  max_solve_seconds: number;
+  portfolio_available: boolean;
+  production_writeback: boolean;
+  solvers: {
+    name: string;
+    family: string;
+    features: string[];
+    deterministic: boolean;
+  }[];
+}
+
 let serviceToken = "";
 export function setServiceToken(value: string) {
   serviceToken = value;
@@ -157,9 +185,11 @@ async function readJson<T>(response: Response): Promise<T> {
           ? detail.message
           : Array.isArray(detail)
             ? detail.map((item: { msg: string }) => item.msg).join("; ")
-            : issues[0]?.words
-              ? String(issues[0].words)
-              : `Request failed (${response.status}). Please try again.`,
+            : typeof payload?.message === "string"
+              ? payload.message
+              : issues[0]?.words
+                ? String(issues[0].words)
+                : `Request failed (${response.status}). Please try again.`,
       response.status,
       issues,
     );
@@ -223,6 +253,35 @@ export interface CompareMany {
 }
 
 export const workspaceApi = {
+  health: async (token?: string) =>
+    readJson<{ status: string; mcp: "available" | "unavailable" }>(
+      await fetch("/api/health", {
+        headers:
+          token === undefined
+            ? authHeaders()
+            : token
+              ? { Authorization: `Bearer ${token}` }
+              : {},
+      }),
+    ),
+  registry: async (kind: "modules" | "adapters") =>
+    readJson<Record<string, string[]>>(
+      await fetch(`/api/${kind}`, { headers: authHeaders() }),
+    ),
+  openApi: async () =>
+    readJson<Record<string, unknown>>(
+      await fetch("/openapi.json", { headers: authHeaders() }),
+    ),
+  scenarioSchema: () => request<Record<string, unknown>>("/schema"),
+  erpSchema: () =>
+    request<{ schema_version: string; json_schema: Record<string, unknown> }>(
+      "/erp/schema",
+    ),
+  planningCapabilities: () =>
+    request<PlanningCapabilities>("/planning/capabilities"),
+  validateErpSnapshot: (snapshot: Record<string, unknown>) =>
+    request<ErpValidationReport>("/erp/validate", { snapshot }),
+
   proposals: () => request<ActionProposal[]>("/proposals"),
   propose: (job_id: string, action: Record<string, unknown>) =>
     request<ActionProposal>("/proposals", { job_id, action }),

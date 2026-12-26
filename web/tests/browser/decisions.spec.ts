@@ -35,8 +35,11 @@ test("open a race from the list, change the view, reload, state is restored", as
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(WEB);
-  await expect(page.getByText("DECISIONS", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Rule races", exact: true }).click();
+  const decisions = page.getByRole("navigation", { name: "Decisions" });
+  await expect(decisions).toBeVisible();
+  await decisions
+    .getByRole("button", { name: "Rule races", exact: true })
+    .click();
   await expect(
     page.getByRole("heading", { name: "Which rule should we run?" }),
   ).toBeVisible();
@@ -174,11 +177,24 @@ test("the old classic-tools URL goes to the new run and sweep pages", async ({
   await expect(page.getByText("Classic simulation tools")).toHaveCount(0);
 });
 
-test("agent access lists the integrations the old tools showed", async ({
+test("agent access and integration discovery are available in the workspace", async ({
   page,
 }) => {
   await page.goto(`${WEB}/?page=agents`);
   await expect(
-    page.getByRole("heading", { name: "What can connect" }),
+    page.getByRole("heading", { name: "API & agent access" }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "ERP snapshot schema" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Registered adapters" }),
+  ).toBeVisible();
+  await expect(page.getByText("csv_plan", { exact: true })).toBeVisible();
+  const modules = page
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: "Registered modules" }) });
+  for (const group of ["Objectives", "Costs", "Optimizers", "Models"]) {
+    await expect(modules.getByText(group, { exact: true })).toBeVisible();
+  }
 });

@@ -100,8 +100,10 @@ HOLD_PO2 = {
 
 # (method, path template, tool)
 ROUTES: tuple[tuple[str, str, str], ...] = (
+    ("get", "/erp/schema", "erp_schema"),
     ("post", "/erp/validate", "validate_snapshot"),
     ("post", "/erp/problems", "build_problem_from_erp"),
+    ("get", "/planning/capabilities", "describe_capabilities"),
     ("post", "/plans/portfolio", "solve_portfolio"),
     ("post", "/plans/{plan_id}/resolve", "resolve_with_overrides"),
     ("post", "/plans/{plan_id}/rush", "insert_rush_order"),
@@ -365,11 +367,25 @@ def test_get_plan_route_takes_the_tool_fields_as_path_and_query(rest: Rest) -> N
 # --- REST behaviour --------------------------------------------------------------------------
 
 
+def test_erp_planning_discovery_works_with_read_scope(rest: Rest) -> None:
+    sdk = _sdk(rest, _Seen(), who="reader")
+    schema = _valid("erp_schema", sdk.erp_schema())
+    assert schema["schema_version"] == _shop()["schema_version"]
+    assert "production_orders" in schema["json_schema"]["properties"]
+
+    capabilities = _valid("describe_capabilities", sdk.describe_capabilities())
+    assert capabilities["max_solve_seconds"] == 30.0
+    assert capabilities["portfolio_available"] is True
+    assert "build_problem_from_erp" in capabilities["tool_timeouts"]
+
+
 def test_every_route_call_writes_exactly_one_audit_row_naming_its_tool(rest: Rest) -> None:
     plan_id, other_plan = rest.ids["plans"][:2]
     calls: list[tuple[str, str, dict[str, Any] | None, dict[str, Any] | None, str]] = [
+        ("get", "/erp/schema", None, None, "erp_schema"),
         ("post", "/erp/validate", {"snapshot": _shop()}, None, "validate_snapshot"),
         ("post", "/erp/problems", {"snapshot": _shop()}, None, "build_problem_from_erp"),
+        ("get", "/planning/capabilities", None, None, "describe_capabilities"),
         (
             "post",
             "/plans/portfolio",

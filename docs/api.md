@@ -178,6 +178,7 @@ A comparison that is not like for like answers 409 and says why.
 | POST | `/api/workspace/data/events` | `{records:[1 to 1000 events]}` | `{inserted, duplicates}` (201) |
 | POST | `/api/workspace/data/snapshots` | `{known_at, freshness_rules?}` | A snapshot (201) |
 | GET | `/api/workspace/data/snapshots` | none | Every snapshot |
+| GET | `/api/workspace/erp/schema` | none | `{schema_version, json_schema}` for the canonical ERP snapshot. Scope `read`. |
 | POST | `/api/workspace/erp/validate` | `{snapshot, profile_digest?}` | The problems in an ERP snapshot. Scope `read`. |
 | POST | `/api/workspace/erp/problems` | `{snapshot, profile_digest?}` | A scheduling problem built from the snapshot. Scope `plan`. |
 
@@ -202,6 +203,7 @@ call is audited. The body is the tool's input, and the answer is its output. Sen
 
 | Method | Path | Body | Scope |
 |---|---|---|---|
+| GET | `/api/workspace/planning/capabilities` | none | `read` |
 | POST | `/api/workspace/plans/portfolio` | `{problem_id, request_key, time_budget_seconds?, portfolio?, seed?}` | `plan` |
 | POST | `/api/workspace/plans/compare` | `{plan_ids, simulation_ids?}` | `read` |
 | GET | `/api/workspace/plans/{plan_id}` | query: `offset`, `limit`, `job_id` | `read` |
@@ -215,6 +217,9 @@ call is audited. The body is the tool's input, and the answer is its output. Sen
 | PUT | `/api/workspace/planning-profile` | `{profile_toml?, profile?}` | `admin` |
 | GET | `/api/workspace/k-table` | none | `read` |
 | PUT | `/api/workspace/k-table` | `{table}` | `admin` |
+
+The capabilities endpoint returns the registered solvers, portfolio availability, configured solve
+and simulation limits, tool timeouts, and signing metadata from `describe_capabilities`.
 
 When the id is in the path and in the body, both must match. If not, the answer is 400
 `id_mismatch`.

@@ -285,6 +285,14 @@ class TwinflowClient:
 
     # --- planning (the MCP tools' names and input models) -----------------------------------
 
+    def erp_schema(self) -> dict[str, Any]:
+        """Discover the canonical ERP snapshot version and JSON Schema."""
+        return cast(dict[str, Any], self.request("/erp/schema"))
+
+    def describe_capabilities(self) -> dict[str, Any]:
+        """Discover the service's planning engines, tool limits and signing metadata."""
+        return cast(dict[str, Any], self.request("/planning/capabilities"))
+
     def validate_snapshot(
         self, snapshot: dict[str, Any], profile_digest: str | None = None
     ) -> dict[str, Any]:

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { DecisionLab } from "./DecisionLab";
 import { ActionReview } from "./ActionReview";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { workspaceApi, download, setServiceToken, type Scenario } from "./api";
+import { ApiError, workspaceApi, download, type Scenario } from "./api";
 import { Icon } from "./Icons";
 import { ImportDialog } from "./ImportDialog";
 import { ScenarioView } from "./ScenarioView";
@@ -17,6 +17,8 @@ import {
   findDecision,
 } from "./DecisionPages";
 import { Integrations } from "./Integrations";
+import { OperationsOverview } from "./OperationsOverview";
+import { WorkspaceLink } from "./WorkspaceLink";
 import { domainView } from "./domains";
 import {
   ROUTE_EVENT,
@@ -58,12 +60,28 @@ const TWIN_CRUMB: Record<string, string> = {
 const LAST_COMPARE = "tf-last-compare";
 
 const navigation = [
-  { id: "library", icon: "layers", label: "Scenario library" },
-  { id: "build", icon: "spark", label: "Build a twin" },
-  { id: "data", icon: "box", label: "Operational data" },
-  { id: "schedule", icon: "clock", label: "Scheduling" },
-  { id: "actions", icon: "check", label: "Action review" },
-  { id: "agents", icon: "code", label: "Agent access" },
+  {
+    name: "Plan & schedule",
+    items: [{ id: "schedule", icon: "clock", label: "Scheduling" }],
+  },
+  {
+    name: "Scenarios & simulation",
+    items: [
+      { id: "library", icon: "layers", label: "Scenario library" },
+      { id: "build", icon: "spark", label: "Build a twin" },
+    ],
+  },
+  {
+    name: "Data & integrations",
+    items: [
+      { id: "data", icon: "box", label: "Operational data" },
+      { id: "integrations", icon: "flow", label: "Integrations" },
+    ],
+  },
+  {
+    name: "Governance",
+    items: [{ id: "actions", icon: "check", label: "Action review" }],
+  },
 ];
 
 export default function WorkspaceApp() {
@@ -80,6 +98,12 @@ export default function WorkspaceApp() {
   }, []);
   const { page, params } = route;
   const selectedId = params.scenario ?? "";
+  const showScenarios = page === "library" || page === "experiments";
+  const health = useQuery({
+    queryKey: ["service-health"],
+    queryFn: () => workspaceApi.health(),
+    refetchInterval: 30_000,
+  });
   const decisionId = params.id ?? "";
   // Run history replaces Experiments. The old URL goes there; a job id still opens it.
   const oldExperiments = page === "experiments" && !params.id;
@@ -100,14 +124,17 @@ export default function WorkspaceApp() {
   const scenarios = useQuery({
     queryKey: ["scenarios"],
     queryFn: workspaceApi.scenarios,
+    enabled: showScenarios,
   });
   const examples = useQuery({
     queryKey: ["examples"],
     queryFn: workspaceApi.examples,
+    enabled: page === "library" && !selectedId,
   });
   const jobs = useQuery({
     queryKey: ["experiments"],
     queryFn: workspaceApi.jobs,
+    enabled: page === "experiments" || (page === "library" && !!selectedId),
     refetchInterval: 2000,
   });
   const selected = scenarios.data?.find(
@@ -154,67 +181,77 @@ export default function WorkspaceApp() {
     },
   });
   const error =
-    scenarios.error ||
-    examples.error ||
-    jobs.error ||
-    load.error ||
-    run.error ||
-    cancel.error;
+    (showScenarios && scenarios.error) ||
+    (page === "library" && (examples.error || load.error || run.error)) ||
+    (page === "experiments" && cancel.error) ||
+    (showScenarios && jobs.error);
   const visible = (scenarios.data ?? []).filter((scenario) =>
     scenario.name.toLowerCase().includes(search.toLowerCase()),
   );
   return (
     <div className={twinHome ? "ws-shell ws-twin" : "ws-shell"}>
       <aside className="ws-sidebar">
-        <a className="ws-brand" href="?page=library">
+        <WorkspaceLink
+          className="ws-brand"
+          href="?page=overview"
+          aria-label="TwinFlow overview"
+        >
           <span className="ws-logo">
             <Icon name="layers" size={24} />
           </span>
           twinflow<span className="ws-brand-dot">.</span>
-        </a>
-        <div className="ws-space-switch">
-          <span className="ws-space-avatar">O</span>
-          <div>
-            <strong>Operations workspace</strong>
-            <small>Local · private by default</small>
-          </div>
-        </div>
-        <div className="ws-nav-label">TWIN</div>
+        </WorkspaceLink>
+        <nav className="ws-overview-nav" aria-label="Overview">
+          <button
+            className={page === "overview" ? "active" : ""}
+            aria-current={page === "overview" ? "page" : undefined}
+            onClick={() => navigate("overview")}
+            title="Operations overview"
+          >
+            <Icon name="grid" size={19} />
+            Overview
+          </button>
+        </nav>
+        <div className="ws-nav-label">Projects &amp; runs</div>
         <nav aria-label="Twin">
           {twinNavigation.map((item) => (
             <button
               key={item.id}
+              title={item.label}
               className={twinHome === item.id ? "active" : ""}
               aria-current={twinHome === item.id ? "page" : undefined}
               onClick={() => openTwin(item.id)}
             >
               <Icon name={item.icon} size={19} />
               {item.label}
-              {item.id === "history" && !!jobs.data?.length && (
-                <span className="ws-count">{jobs.data.length}</span>
-              )}
             </button>
           ))}
         </nav>
-        <div className="ws-nav-label">WORKSPACE</div>
-        <nav aria-label="Main navigation">
-          {navigation.map((item) => (
-            <button
-              key={item.id}
-              className={page === item.id ? "active" : ""}
-              aria-current={page === item.id ? "page" : undefined}
-              onClick={() => navigate(item.id)}
-            >
-              <Icon name={item.icon} size={19} />
-              {item.label}
-            </button>
-          ))}
-        </nav>
-        <div className="ws-nav-label">DECISIONS</div>
+        {navigation.map((group) => (
+          <div className="ws-nav-group" key={group.name}>
+            <div className="ws-nav-label">{group.name}</div>
+            <nav aria-label={group.name}>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  title={item.label}
+                  className={page === item.id ? "active" : ""}
+                  aria-current={page === item.id ? "page" : undefined}
+                  onClick={() => navigate(item.id)}
+                >
+                  <Icon name={item.icon} size={19} />
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+          </div>
+        ))}
+        <div className="ws-nav-label">Decision evidence</div>
         <nav aria-label="Decisions">
           {DECISION_VIEWS.map((item) => (
             <button
               key={item.plural}
+              title={item.label}
               className={decision?.spec === item ? "active" : ""}
               aria-current={decision?.spec === item ? "page" : undefined}
               onClick={() => navigate(item.plural)}
@@ -224,39 +261,39 @@ export default function WorkspaceApp() {
             </button>
           ))}
         </nav>
-        <div className="ws-sidebar-bottom">
-          <div className="ws-agent-callout">
-            <Icon name="spark" />
-            <strong>Built for your agents.</strong>
-            <p>
-              Give them a model of your operation. Let them test the
-              possibilities.
-            </p>
-            <button onClick={() => navigate("agents")}>
-              Connect an agent
-              <Icon name="arrow" size={15} />
-            </button>
-          </div>
-          <div className="ws-user">
-            <span>TF</span>
-            <div>
-              <strong>Your workspace</strong>
-              <small>Portable operational twins</small>
-            </div>
-          </div>
-        </div>
       </aside>
       <div className="ws-content">
         <header className="ws-topbar">
           <div>
-            <span className="ws-status-dot connected" />
-            Operational intelligence<span className="ws-topbar-divider">/</span>
-            <span>
-              {[...twinNavigation, ...navigation].find(
-                (item) => item.id === page,
-              )?.label ??
+            <span className="ws-service-status">
+              <span
+                className={`ws-status-dot ${health.isError ? "failed" : health.data?.status === "ok" ? "completed" : ""}`}
+              />
+              {health.isPending ? (
+                "Checking service"
+              ) : health.error instanceof ApiError &&
+                health.error.status === 401 ? (
+                <WorkspaceLink className="ws-link" href="?page=integrations">
+                  Sign in
+                </WorkspaceLink>
+              ) : !health.isError && health.data?.status === "ok" ? (
+                "Service online"
+              ) : (
+                "Service unavailable"
+              )}
+            </span>
+            <span className="ws-topbar-divider">/</span>
+            <span className="ws-topbar-crumb">
+              {[
+                ...twinNavigation,
+                ...navigation.flatMap((group) => group.items),
+              ].find((item) => item.id === page)?.label ??
                 TWIN_CRUMB[page] ??
-                (page === "experiments" ? "Experiment" : decision?.spec.label)}
+                (page === "overview"
+                  ? "Overview"
+                  : page === "experiments"
+                    ? "Experiment"
+                    : decision?.spec.label)}
             </span>
           </div>
           <div className="ws-topbar-actions">
@@ -289,6 +326,7 @@ export default function WorkspaceApp() {
               </button>
             </div>
           )}
+          {page === "overview" && <OperationsOverview />}
           {page === "library" && selected && (
             <>
               <button className="ws-back" onClick={() => navigate("library")}>
@@ -467,7 +505,7 @@ export default function WorkspaceApp() {
                   Agents use the same scenarios, experiments, and evidence as
                   this workspace.
                 </span>
-                <button onClick={() => navigate("agents")}>
+                <button onClick={() => navigate("integrations")}>
                   Explore agent access →
                 </button>
               </div>
@@ -487,7 +525,10 @@ export default function WorkspaceApp() {
             <ProjectsPage projectId={params.id ?? null} />
           )}
           {page === "new-run" && (
-            <NewRunPage projectId={params.project ?? null} />
+            <NewRunPage
+              projectId={params.project ?? null}
+              request={params.request === "forecast" ? "forecast" : undefined}
+            />
           )}
           {page === "history" && (
             <HistoryPage filters={params as HistoryFilters} />
@@ -515,7 +556,19 @@ export default function WorkspaceApp() {
             />
           )}
           {page === "build" && <BuildView />}
-          {page === "agents" && <AgentView />}
+          {page === "integrations" && (
+            <Integrations
+              mcp={
+                health.isPending
+                  ? "Checking availability…"
+                  : health.isError
+                    ? "Availability could not be checked"
+                    : health.data?.mcp === "available"
+                      ? "available"
+                      : "Unavailable on this server"
+              }
+            />
+          )}
           {page === "actions" && <ActionReview />}
           {(page === "data" || page === "schedule") && (
             <DecisionLab key={page} mode={page} />
@@ -675,140 +728,6 @@ function BuildView() {
           ))}
         </aside>
       </div>
-    </>
-  );
-}
-
-function AgentView() {
-  const cache = useQueryClient();
-  const [token, setToken] = useState("");
-  const [connection, setConnection] = useState("");
-  const origin = location.origin;
-  const example = `# Discover the contract\ncurl ${origin}/api/workspace/capabilities\ncurl ${origin}/api/workspace/schema\n\n# Load an included example\ncurl -X POST ${origin}/api/workspace/examples/load \\\n  -H 'Content-Type: application/json' \\\n  -d '{"example_id":"spring"}'\n\n# Evaluate the returned scenario ID\ncurl -X POST ${origin}/api/workspace/scenarios/SCENARIO_ID/evaluate \\\n  -H 'Content-Type: application/json' \\\n  -d '{"reps":10,"seed":42,"request_key":"baseline-001"}'`;
-  return (
-    <>
-      <div className="ws-page-heading">
-        <div>
-          <span className="ws-eyebrow">AGENT FIRST, BY DESIGN</span>
-          <h1>A tool for better decisions.</h1>
-          <p>
-            Let your agents build the twin, resolve unknowns, and test their
-            ideas against the operation.
-          </p>
-        </div>
-        <a className="ws-button" href="/docs" target="_blank" rel="noreferrer">
-          Open API reference
-          <Icon name="arrow" size={16} />
-        </a>
-      </div>
-      <form
-        className="ws-card"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setServiceToken(token);
-          try {
-            await workspaceApi.scenarios();
-            setConnection("Connected to the workspace");
-            await cache.invalidateQueries();
-          } catch (error) {
-            setConnection(
-              error instanceof Error ? error.message : "Connection failed",
-            );
-          }
-        }}
-      >
-        <h2>Workspace connection</h2>
-        <p>
-          If your administrator configured access control, enter the service
-          token. It stays in memory for this tab.
-        </p>
-        <label className="ws-field">
-          Service token
-          <input
-            type="password"
-            autoComplete="off"
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-          />
-        </label>
-        <button className="ws-button" type="submit">
-          Connect workspace
-        </button>
-        <p role="status">{connection}</p>
-      </form>
-      <div className="ws-agent-steps">
-        {[
-          {
-            title: "Build",
-            body: "Import records, capture answers, validate the scenario.",
-          },
-          {
-            title: "Explore",
-            body: "Branch a baseline and propose explicit changes.",
-          },
-          {
-            title: "Evaluate",
-            body: "Run bounded experiments with repeatable seeds.",
-          },
-          {
-            title: "Explain",
-            body: "Retrieve results, assumptions, and evidence.",
-          },
-        ].map((step, i) => (
-          <div key={step.title}>
-            <span>0{i + 1}</span>
-            <h3>{step.title}</h3>
-            <p>{step.body}</p>
-          </div>
-        ))}
-      </div>
-      <div className="ws-two-column">
-        <section className="ws-card">
-          <div className="ws-card-heading">
-            <h2>Connect through the API</h2>
-            <button
-              className="ws-button"
-              onClick={() =>
-                download("twinflow-agent-example.sh", example, "text/plain")
-              }
-            >
-              <Icon name="down" size={16} />
-              Export example
-            </button>
-          </div>
-          <pre className="ws-source">{example}</pre>
-        </section>
-        <aside className="ws-stack">
-          <section className="ws-card">
-            <h2>One shared contract.</h2>
-            <p>
-              Structured inputs and outputs make Twinflow usable from any agent
-              framework. The operator workspace is another client of these same
-              tools.
-            </p>
-            <a
-              className="ws-link"
-              href="/api/workspace/schema"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Inspect scenario schema →
-            </a>
-          </section>
-          <section className="ws-card ws-assumptions">
-            <h2>Evidence travels with the answer.</h2>
-            <p>
-              Scenario identity, snapshot, assumptions, replications, seed, and
-              completion outcomes stay attached to each experiment.
-            </p>
-            <p>
-              Operational changes require a separate authorized integration.
-              Simulation does not write to your systems.
-            </p>
-          </section>
-        </aside>
-      </div>
-      <Integrations />
     </>
   );
 }

@@ -15,7 +15,7 @@ export type HistoryFilters = {
 /** The params of each TWIN page. Other pages take `{ [name]: string }`. */
 export type RouteParams = {
   projects: { id?: string };
-  "new-run": { project?: string };
+  "new-run": { project?: string; request?: "forecast" };
   history: HistoryFilters;
   compare: { ids?: string[]; base?: string };
   "run-result": { id: string };
@@ -86,7 +86,8 @@ export function readRoute(search: string): Route {
   const query = new URLSearchParams(search);
   const params: Record<string, string> = {};
   for (const [name, value] of query) if (name !== "page") params[name] = value;
-  return { page: query.get("page") || "library", params };
+  const page = query.get("page") || "overview";
+  return { page: page === "agents" ? "integrations" : page, params };
 }
 
 /** `ids=a,b,c&base=a` → the runs to compare and the one to compare with. */

@@ -33,8 +33,8 @@ describe("routeHref (DESIGN.md URL table)", () => {
 });
 
 describe("readRoute", () => {
-  it("reads the page and its params, default page library", () => {
-    expect(readRoute("")).toEqual({ page: "library", params: {} });
+  it("reads the page and its params, default page overview", () => {
+    expect(readRoute("")).toEqual({ page: "overview", params: {} });
     expect(readRoute("?page=compare&ids=a,b&base=b")).toEqual({
       page: "compare",
       params: { ids: "a,b", base: "b" },

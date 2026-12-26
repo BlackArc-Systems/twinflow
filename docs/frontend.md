@@ -2,10 +2,9 @@
 
 ![Three floating glass panels showing a floor map, a band chart and bars](images/headers/frontend.webp)
 
-A React + TypeScript + Vite app in `web/`. It has two parts. The first part is the report
-pages. `twinflow` writes each one as a single HTML file that works offline. The second part
-is the workspace app. It has the TWIN screens for process projects, the DECISIONS pages, and
-the scenario, data, scheduling and agent screens. Both parts show the same views.
+The React workspace in `web/` brings process projects, decision evidence, scenarios,
+scheduling, and integrations into one application. Twinflow also exports self-contained
+HTML reports that reuse the React report views for offline review.
 
 ## Run the workspace app (development)
 
@@ -84,16 +83,18 @@ twinflow serve --workspace-root .twinflow-workspace
 
 ## The workspace app
 
-Start it as shown above. The left menu has three groups: TWIN, the scenario and data
-screens, and DECISIONS. Three TWIN screens open from links, not from the menu. Every screen
-has its own address, in the form `?page=<name>`, so you can bookmark it or send the link.
+Start at Operations overview. The sidebar brings together these tools. Each screen
+has a bookmarkable `?page=<name>` address.
 
 | Group | Screens |
 |---|---|
-| TWIN | Projects, New run, Run history, Compare |
-| Reached by a link | One run, Setup editor, Client portfolio |
-| Scenarios and data | Scenario library, Build a twin, Operational data, Scheduling, Action review, Agent access |
-| DECISIONS | Rule races, Runs, Sweeps, States, Improve, Projects |
+| Projects and runs | Projects, New run, Run history, Compare |
+| Planning and scenarios | Scheduling, Scenario library, Build a twin |
+| Data and integrations | Operational data, Integrations |
+| Governance and decision evidence | Action review, Rule races, Runs, Sweeps, States, Improve, Project checks |
+
+Integrations includes ERP validation, browser authentication, API and agent contracts,
+and live discovery of solvers, adapters, objectives, costs, optimizers, and models.
 
 The TWIN screens work on process projects. [Run a process in the workspace](how-to/run-a-process-in-the-workspace.md)
 walks through them in order. The routes they call are in [the REST API](api.md#process-projects-and-runs).
@@ -130,7 +131,7 @@ Mixes live in that browser tab only. Copy the ones you want to keep.
 
 ## Files
 
-- `web/src/api.ts`: the typed client for the API. See [API contract](api.md).
+- `web/src/workspace/api.ts`: the typed client for the workspace API. See [API contract](api.md).
 - `web/src/decision/`: the report views, one per page, and the shared parts they use.
   `tokens.json` holds the shared colors and fonts.
 - `web/src/workspace/`: the workspace app. `WorkspaceApp.tsx` holds the menu and the routes
@@ -138,4 +139,3 @@ Mixes live in that browser tab only. Copy the ones you want to keep.
   `projects/`, `setup/`, `run/`, `history/`, `compare/` and `client/`.
 - `web/src/process/`: the process pages: the report (`ProcessView.tsx`), `forecast/`,
   `portfolio/` and `live/` (the builder).
-- `web/src/components/`: the floor map (`FloorMap.tsx`) and its layout (`floorLayout.ts`).

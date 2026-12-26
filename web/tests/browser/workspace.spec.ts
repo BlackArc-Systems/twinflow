@@ -9,7 +9,7 @@ test("operator imports, maps, runs and exports a scenario", async ({
 }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(WEB);
+  await page.goto(`${WEB}/?page=library`);
   await expect(
     page.getByRole("heading", { name: /Understand today/ }),
   ).toBeVisible();
@@ -95,7 +95,7 @@ for (const [example, outcome] of [
   test(`domain workflow: ${example}`, async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.goto(WEB);
+    await page.goto(`${WEB}/?page=library`);
     await page.getByRole("button", { name: example, exact: true }).click();
     await page.getByRole("tab", { name: "Process map" }).click();
     await expect(page.getByText("The shape of your operation")).toBeVisible();

@@ -16,6 +16,7 @@ mapper would hand to twinflow. It has two kinds of data.
 | File | What it is |
 |---|---|
 | `erp-snapshot.json` | One ERP snapshot, as of 2026-10-12: 20 production orders, 6 work centers, 10 machines, 3 calendars. The digest inside the file proves nobody changed it. |
+| `plan_snapshot.py` | A Python SDK example that validates, builds and solves the sample, then reads the recommendation and scheduled end times. |
 | `map_to_events.py` | A short mapper. It turns the open production orders in the snapshot into events. Plain Python, no extra packages. |
 | `operational-events.jsonl` | The 21 events the mapper wrote: orders released, and shop-floor progress with a correction. |
 | `freshness-rules.json` | How old each source may be before a snapshot calls it stale. |
@@ -219,6 +220,27 @@ $ twinflow data validate-forecasts examples/erp-import-sample/forecasts.json exa
 The shop's own baseline beat the forecasts here (a negative improvement), so the next step is to
 look at the `coil` segment first. One order is not done yet, so it is counted as censored, not
 as a miss.
+
+## 7. Build and review a schedule
+
+With the [workspace API running](../../docs/enterprise/README.md#start-locally), run this from the repository root.
+
+```console
+python examples/erp-import-sample/plan_snapshot.py \
+  examples/erp-import-sample/erp-snapshot.json \
+  --request-key ridgeview-plan-v1
+```
+
+The example uses localhost port 8000 by default. Pass `--url` for a different service, and set
+`TWINFLOW_CALLER_TOKEN` to a named `read,plan` token when the service uses a token registry.
+Reuse the request key when retrying with identical inputs. Use a new key for any intentional change.
+
+The output includes validation issues, the build record, the portfolio and its trade-off menu.
+The example exits with status 1 on hard validation issues, a blocked build or the absence of a
+verified recommendation. Each reported timestamp is the end of the last scheduled operation for
+that job in the plant timezone. These are provisional schedule estimates. Jobs without scheduled
+assignments have no timestamp in this output. See the [ERP integration guide](../../docs/enterprise/ERP-INTEGRATION.md)
+for scenario testing and handing evidence back to an ERP.
 
 ## Try your own
 

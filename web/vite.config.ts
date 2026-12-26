@@ -15,6 +15,7 @@ export default defineConfig({
   server: {
     proxy: {
       "/docs": { target: apiTarget, changeOrigin: true },
+      "/mcp": { target: apiTarget, changeOrigin: true },
       "/openapi.json": { target: apiTarget, changeOrigin: true },
       "/api": {
         target: apiTarget,

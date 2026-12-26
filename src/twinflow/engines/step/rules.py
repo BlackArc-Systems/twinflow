@@ -20,7 +20,7 @@ from typing import Any
 import numpy as np
 
 from twinflow.engines.contract import Decide
-from twinflow.engines.step.engine import IDLE, changeover_between, units_made
+from twinflow.engines.step.engine import IDLE, changeover_cost, period_ledger, units_made
 from twinflow.engines.step.model import StepModel
 from twinflow.state.records import Snapshot
 
@@ -222,20 +222,15 @@ def _one_day_value(
     stock = [i + m for i, m in zip(inv, made, strict=True)]
     sold = [table[k][min(s, len(table[k]) - 1)] for k, s in enumerate(stock)]
     products = model.products
-    revenue = sum(x * p.price for x, p in zip(sold, products, strict=True))
-    production = sum(m * p.unit_cost for m, p in zip(made, products, strict=True))
-    switch = action != len(products) and action != setup
-    changeover = changeover_between(model, setup, action).cost if switch else 0.0
     left_over = [s - x for s, x in zip(stock, sold, strict=True)]
-    holding = sum(model.holding_cost(p.id) * x for p, x in zip(products, left_over, strict=True))
-    lost = sum(
-        model.lost_sale_cost(p.id) * (p.demand_rate - x)
-        for p, x in zip(products, sold, strict=True)
+    lost = [p.demand_rate - x for p, x in zip(products, sold, strict=True)]
+    ledger = period_ledger(
+        model, made, sold, lost, left_over, changeover_cost(model, setup, action)
     )
     stock_value = (
         sum(x * p.unit_cost for x, p in zip(left_over, products, strict=True)) if salvage else 0.0
     )
-    return revenue - production - changeover - holding - lost + stock_value
+    return ledger.total + stock_value
 
 
 def myopic(state: Snapshot, model: StepModel, *, salvage: bool = True) -> str:

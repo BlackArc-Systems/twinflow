@@ -1,6 +1,6 @@
 # Agent guide
 
-Agents use the public SDK or MCP; they do not import private application modules or read workspace files. Evaluations are asynchronous jobs and must be polled. The following complete script assumes the API is running at `127.0.0.1:8000`, constructs an office capsule from supplied facts, and exercises the full baseline/branch/compare/evidence flow.
+Agents use the public SDK or MCP; they do not import private application modules or read workspace files. Scenario evaluations return asynchronous job IDs that callers poll. ERP portfolio solving and plan simulation return bounded synchronous results. The following complete script assumes the API is running at `127.0.0.1:8000`, constructs an office capsule from supplied facts, and exercises the full baseline/branch/compare/evidence flow.
 
 ## Executable SDK workflow
 
@@ -210,7 +210,7 @@ Generated from the tool catalogue (`twinflow.mcp.catalogue.CATALOGUE`). A `read_
 
 ### ERP planning flow
 
-Use this order for a plant snapshot. The snapshot format is in [ERP-SCHEMA.md](ERP-SCHEMA.md).
+Use this order for a plant snapshot. Discover the ERP schema and current feature limits using the read-scoped `erp_schema` and `describe_capabilities` tools. The SDK provides methods of the same name. Their REST counterparts are `GET /api/workspace/erp/schema` and `GET /api/workspace/planning/capabilities`. See the [ERP integration guide](ERP-INTEGRATION.md) for the complete route map and the [ERP sample](../../examples/erp-import-sample/README.md#7-build-and-review-a-schedule) for a runnable agent workflow.
 
 1. `validate_snapshot` reports every issue under the active profile and writes nothing. Use it while you build a mapper.
 2. `build_problem_from_erp` builds and stores the scheduling problem and returns a `problem_id`. A snapshot with a hard issue is a blocked build (status `blocked`, the issues, no problem), not a tool error.

@@ -224,7 +224,7 @@ The plant simulator uses **discrete events**. Its clock jumps to the next releas
 
 An external agent can use the SDK or MCP to construct a scenario, validate it, branch a change, submit evaluations and retrieve evidence. Poll asynchronous jobs until they finish. Keep the baseline, assumptions and run IDs with the recommendation so a planner can review it. Twinflow has no built-in LLM.
 
-[Agent guide and executable SDK example](docs/enterprise/AGENT-GUIDE.md) · [Connect an agent](docs/how-to/connect-an-agent.md)
+[Agent guide](docs/enterprise/AGENT-GUIDE.md) · [Connect an agent](docs/how-to/connect-an-agent.md) · [ERP integration and executable SDK example](docs/enterprise/ERP-INTEGRATION.md)
 
 ### Development and release status
 
@@ -237,7 +237,7 @@ ruff check src tests
 mypy
 ```
 
-[Documentation index](docs/README.md) · [How-to guides](docs/how-to/README.md) · [CLI reference](docs/cli.md) · [Examples](examples/README.md) · [Glossary](docs/glossary.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/enterprise-roadmap.md)
+[Documentation index](docs/README.md) · [How-to guides](docs/how-to/README.md) · [CLI reference](docs/cli.md) · [Examples](examples/README.md) · [Glossary](docs/glossary.md) · [Changelog](CHANGELOG.md) · [Enterprise release roadmap](docs/enterprise/ENTERPRISE-RELEASE-ROADMAP.md) · [Foundation roadmap](docs/enterprise-roadmap.md)
 
 ## License
 

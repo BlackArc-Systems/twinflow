@@ -52,6 +52,37 @@ def units_made(model: StepModel, inv: Sequence[int], setup: int, chosen: int) ->
     return made
 
 
+def changeover_cost(model: StepModel, setup: int, chosen: int) -> float:
+    if chosen == setup or chosen == len(model.products):
+        return 0.0
+    return changeover_between(model, setup, chosen).cost
+
+
+def period_ledger(
+    model: StepModel,
+    made: Sequence[float],
+    sold: Sequence[float],
+    lost: Sequence[float],
+    inventory: Sequence[float],
+    setup_cost: float,
+) -> Ledger:
+    """Apply the same economics to actual quantities and expected quantities."""
+    products = model.products
+    return Ledger(
+        revenue=sum(quantity * p.price for quantity, p in zip(sold, products, strict=True)),
+        production=sum(quantity * p.unit_cost for quantity, p in zip(made, products, strict=True)),
+        setup=setup_cost,
+        holding=sum(
+            model.holding_cost(p.id) * quantity
+            for p, quantity in zip(products, inventory, strict=True)
+        ),
+        lost_sales=sum(
+            model.lost_sale_cost(p.id) * quantity
+            for p, quantity in zip(products, lost, strict=True)
+        ),
+    )
+
+
 class StepEngine:
     """Meets the `Engine` contract. Action ids are the product ids plus `"idle"`.
 
@@ -73,8 +104,6 @@ class StepEngine:
         self._draws = demand
         self._ids = model.product_ids
         self._index = {pid: i for i, pid in enumerate(self._ids)}
-        self._holding = [model.holding_cost(p) for p in self._ids]
-        self._lost_sale = [model.lost_sale_cost(p) for p in self._ids]
         self._demand: DemandDraws | None = None
         self._state: Snapshot | None = None
         self._inv: list[int] = []
@@ -119,28 +148,21 @@ class StepEngine:
         sold = [min(s, d) for s, d in zip(stock, today, strict=True)]
         lost = [d - s for d, s in zip(today, sold, strict=True)]
         inv_next = [s - x for s, x in zip(stock, sold, strict=True)]
-        switch = chosen != len(self._ids) and chosen != self._setup
-        changeover = changeover_between(self._model, self._setup, chosen).cost if switch else 0.0
         setup_next = self._setup if chosen == len(self._ids) else chosen
-        ledger = self._ledger(made, sold, lost, inv_next, changeover)
+        ledger = period_ledger(
+            self._model,
+            made,
+            sold,
+            lost,
+            inv_next,
+            changeover_cost(self._model, self._setup, chosen),
+        )
         after = self._snapshot(day + 1, inv_next, setup_next)
         events = self._events(today, made, sold, lost)
         self._inv, self._setup, self._state = inv_next, setup_next, after
         return Move(day, before, action, self._model.line_id, "period", events, after, ledger)
 
     # --- money and flows ---------------------------------------------------------------------
-
-    def _ledger(
-        self, made: list[int], sold: list[int], lost: list[int], inv: list[int], changeover: float
-    ) -> Ledger:
-        products = self._model.products
-        return Ledger(
-            revenue=sum(x * p.price for x, p in zip(sold, products, strict=True)),
-            production=sum(m * p.unit_cost for m, p in zip(made, products, strict=True)),
-            setup=changeover,
-            holding=sum(h * i for h, i in zip(self._holding, inv, strict=True)),
-            lost_sales=sum(c * x for c, x in zip(self._lost_sale, lost, strict=True)),
-        )
 
     def _events(
         self, demand: list[int], made: list[int], sold: list[int], lost: list[int]
