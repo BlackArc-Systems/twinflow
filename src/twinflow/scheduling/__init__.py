@@ -10,6 +10,7 @@ facade imports no algorithm module, so importing this package never needs the op
 """
 
 from twinflow.scheduling.baseline import BaselineSolver
+from twinflow.scheduling.drum import solve_with_drum
 from twinflow.scheduling.features import problem_features
 from twinflow.scheduling.model import (
     SCHEMA_VERSION,
@@ -162,6 +163,7 @@ __all__ = [
     "resolve_with_overrides",
     "solve",
     "solve_portfolio",
+    "solve_with_drum",
     "validate",
     "verify",
 ]

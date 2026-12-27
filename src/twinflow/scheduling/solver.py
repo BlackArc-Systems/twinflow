@@ -151,6 +151,16 @@ def check_schedule(prepared: Prepared, schedule: Schedule) -> SolveResult:
         message = f"{schedule.solver} does not support feature {Feature.FAMILY_CAMPAIGN.value}"
         issue = ScheduleIssue(code="unsupported_feature", path=PROBLEM_PATH, message=message)
         return _result(schedule, prepared.compiled, prepared.features, issues=(issue,))
+    return check_solved(prepared, schedule)
+
+
+def check_solved(prepared: Prepared, schedule: Schedule) -> SolveResult:
+    """Verify and evaluate a schedule a solver built for the same features (`drum.py`).
+
+    Raises ValueError for a refused request, like `check_schedule`.
+    """
+    if prepared.compiled is None or prepared.issues:
+        raise ValueError("a refused request has no compiled problem to check a schedule on")
     return _checked(prepared.request, prepared.compiled, prepared.features, schedule)
 
 
