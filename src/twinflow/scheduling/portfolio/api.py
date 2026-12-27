@@ -1,6 +1,6 @@
 """Planning functions for TF-005 (COMP-029, REQ-126; TF-005 SDD "TF-003 (dependency)").
 
-The TF-005 planning service is the only caller; the facade re-exports these four. Pure apart
+The facade re-exports these for the TF-005 planning service and the flow layer. Pure apart
 from the clock (`time.monotonic`, inside the solvers and the runner), no I/O, Pydantic in and
 out:
 
@@ -8,10 +8,12 @@ out:
 - `get_pareto_menu(result, axes=None)`: the stored menu for None or the menu's own axes;
   for other axes the menu recomputed from the verified candidates' stored values (no solver
   runs). Axes must be 2 or 3 distinct kinds (`MenuAxes`), else ValueError.
-- `resolve_with_overrides(request, previous_plan, overrides, ...)`: the request with the
-  previous plan set and the overrides appended to its own, run as a portfolio with
+- `replan(request, previous_plan, overrides, ...)`: the request with the previous plan set
+  and the overrides appended to its own, run as a portfolio. `pipelines` None means
   `reschedule` first (index 00) and then the profile portfolio. The runner adds churn to the
   effective objective because the request now has a previous plan.
+- `resolve_with_overrides(request, previous_plan, overrides, ...)`: `replan` with its default
+  pipelines and no `k_lookup`.
 - `insert_rush_order(request, previous_plan, rush_job, ...)`: the rush job appended to the
   problem, solved by `rush_insert` with the previous plan; relaxed due dates are in
   `result.schedule.relaxations`. Without the `rush_insert` leaf: UNKNOWN `unknown_solver`.
@@ -27,6 +29,7 @@ from collections.abc import Sequence
 from pydantic import TypeAdapter
 
 from twinflow.scheduling import registry
+from twinflow.scheduling.kernel.stats import KLookup
 from twinflow.scheduling.model import (
     Job,
     MenuAxes,
@@ -49,7 +52,13 @@ RESCHEDULE = "reschedule"
 RUSH_INSERT = "rush_insert"
 _MENU_AXES = TypeAdapter(MenuAxes)
 
-__all__ = ["get_pareto_menu", "insert_rush_order", "resolve_with_overrides", "solve_portfolio"]
+__all__ = [
+    "get_pareto_menu",
+    "insert_rush_order",
+    "replan",
+    "resolve_with_overrides",
+    "solve_portfolio",
+]
 
 
 def get_pareto_menu(
@@ -65,6 +74,28 @@ def get_pareto_menu(
     return menu(verified, checked)
 
 
+def replan(
+    request: SolveRequest,
+    previous_plan: PreviousPlan,
+    overrides: Sequence[Override] = (),
+    *,
+    pipelines: Sequence[str] | None = None,
+    k_lookup: KLookup | None = None,
+    budget_seconds: float | None = None,
+    seed: int = 0,
+) -> PortfolioResult:
+    """Re-plan from `previous_plan` with the chosen pipelines (module docstring)."""
+    changed = SolveRequest.model_validate(
+        dict(request)
+        | {"previous_plan": previous_plan, "overrides": (*request.overrides, *overrides)}
+    )
+    if pipelines is None:
+        pipelines = (RESCHEDULE, *request.profile.default_portfolio)
+    return solve_portfolio(
+        changed, budget_seconds=budget_seconds, seed=seed, pipelines=pipelines, k_lookup=k_lookup
+    )
+
+
 def resolve_with_overrides(
     request: SolveRequest,
     previous_plan: PreviousPlan,
@@ -74,12 +105,7 @@ def resolve_with_overrides(
     seed: int = 0,
 ) -> PortfolioResult:
     """Re-plan from `previous_plan` under the request's and the new overrides (COMP-029)."""
-    changed = SolveRequest.model_validate(
-        dict(request)
-        | {"previous_plan": previous_plan, "overrides": (*request.overrides, *overrides)}
-    )
-    pipelines = (RESCHEDULE, *request.profile.default_portfolio)
-    return solve_portfolio(changed, budget_seconds=budget_seconds, seed=seed, pipelines=pipelines)
+    return replan(request, previous_plan, overrides, budget_seconds=budget_seconds, seed=seed)
 
 
 def insert_rush_order(
