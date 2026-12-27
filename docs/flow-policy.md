@@ -14,7 +14,9 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 ## Import rules (enforced in tests/test_boundaries.py)
 
 - `flow` may import the standard library, pydantic, the `twinflow.scheduling` facade,
-  `twinflow.erp` and `twinflow.execution.policy`. Never an algorithm leaf, the kernel, numpy or ortools.
+  `twinflow.erp`, `twinflow.execution.policy` and `twinflow.application.portfolio_port`, the one
+  adapter to the portfolio and the K table. Nothing else from `application`, and never an
+  algorithm leaf, the kernel, numpy or ortools.
 - `scheduling` and `erp` never import `flow`.
 - `flow` never reads a clock. `as_of` is an input.
 
@@ -27,14 +29,16 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 |---|---|---|
 | `objective` | `goal` (an `ObjectiveSpec`), `load_weights`, `menu_axes`, `tier_weights` {1, 2, 4}, `customer_tiers` (customer class to tier), `default_tier`, `stock_tier`, `rush_tier`, `expedite_tier`, `robustness_load_targets` | the `SchedulingProfile` and `ErpPolicy` defaults |
 | `reschedule` | `on_machine_down`, `on_rush`, `on_scrap`, `on_late_outside`, `on_periodic` (each `replan`, `insert` for rush only, or `ignore`), `min_down_minutes`, `min_scrap_percent`, `min_outside_late_hours`, `every_hours`, `frozen_hours`, `frozen_tolerance_minutes`, `churn_weight`, `max_churn_percent`, `over_limit` (`flag` or `keep_previous`), `max_degradation`, `warm_rule`, `improver` | no frozen window, no limits |
-| `solvers` | `daily`, `drum`, `what_if`, `reschedule` (each a tuple of pipelines), `budget_seconds` per job, `workers`, `params` by solver name, `tie_break`, `learning` (`off` or `table`) | `daily` and `what_if` = (`baseline`,), no drum |
+| `solvers` | `daily`, `drum`, `what_if`, `reschedule` (each a tuple of pipelines), `budget_seconds` per job (the drum step takes its share of `daily`), `workers`, `params` by solver name, `tie_break`, `learning` (`off` or `table`) | `daily` and `what_if` = (`baseline`,), no drum |
 | `constraints` | `overtime`, `alternate_machines`, `alternate_penalty_minutes`, `max_family_campaign`, `outside_vendor_swap` (`never` or `when_faster`), `drum_center` | overtime and alternates on, no campaign limit, no swap |
+| `setups` | `family_param` (the setup parameter that names a step's family), `functions` (work center to setup function) | none |
 | `horizon` | `days`, `hard`, `due_at`, `shortage`, `po_grace_hours`, `shift_crossing`, `batch_shift_crossing` | the `ErpPolicy` defaults |
 
 - `policy_ref(policy)` gives `{id, version, digest}`. The digest is SHA-256 of the canonical JSON.
-- `PRESETS`: `default` (today), `due_date_basic` (daily `edd`), and `optimized_drum` (daily `edd`,
-  drum `cpsat`, what-if `atcs->tabu`). `resolve(name_or_policy)` returns a policy or a named error.
-- `to_profile(policy, job, as_of...)` in `flow/compile.py` copies settings into the engine's
+- `PRESETS`: `default` (today), `due_date_basic` (daily `edd`). `optimized_drum` is not shipped
+  yet: `ortools` refuses work that pauses at a shift end, so its drum solver is still to be chosen.
+  A refused drum run returns the named issue and is never planned another way. `resolve(name_or_policy)` returns a policy or a named error.
+- `to_profile(policy, job, *, revising)` in `flow/compile.py` copies settings into the engine's
   `PlanningProfile`. It copies and converts units. It computes nothing else.
 
 ## Engine options that the policy sets
@@ -42,13 +46,13 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 | Option | Home | Meaning |
 |---|---|---|
 | `Problem.max_family_campaign: int or None` | model, `kernel/dispatch.py` | After N operations in a row of one setup family on a machine, the next one is from another family when one could start there; otherwise the campaign goes on. |
-| `Feature.FAMILY_CAMPAIGN` | seam, features | Set when the limit is set. A solver that does not honor it is refused by name, never run as if the limit were absent. |
+| `honors_family_campaign` | seam, registry | A solver opts in. One that does not is refused by name when the limit is set, never run as if the limit were absent. The policy refuses it first, and also refuses a limit without `setups.family_param`. |
 | `tie_break` param: `op_id`, `due`, `release`, `weight` | dispatch solvers | What decides between equal priorities. `op_id` is today and always the last resort. |
 | `SchedulingProfile.expedite_class` | overrides | Tier an expedite override gives. 4 today. |
 | `reschedule` params `max_degradation`, `warm_rule` | reactive | Today's constants become params with the same defaults. |
 | `solve_with_drum(request, center_id, drum_pipelines, rest_pipelines, ...)` | `scheduling/drum.py` | Schedule the drum first, hold its machines and earliest starts, then plan the rest. Verified on the original problem. |
 | `churn_percent(previous, schedule, tolerance)` | `scheduling/stability.py` | Share of still-open operations of the previous plan that moved. |
-| `late_facts(...)`, `order_facts(...)` | `scheduling/explain.py` | Why a job is late, and why one operation ran before another, as facts with ids and seconds. |
+| `late_facts(...)`, `order_facts(...)` | `scheduling/explain.py` | Why a job is late, and why one operation ran before another, as facts with ids and seconds. `late_jobs` lists the late ones. |
 | `ErpPolicy.use_alternates: bool = True` | erp | False keeps each operation on its most preferred machines. |
 | `ErpPolicy.vendor_swap` and `RoutingOperation.outside_alternates` | erp | `when_faster` takes the shortest lead among the listed vendors. |
 
@@ -61,10 +65,12 @@ All in `twinflow.flow`, each taking `policy` as a preset name or a full policy:
 
 - `plan(snapshot, policy, ...)`
 - `react(snapshot, previous_plan, events, policy, ...)`: `decide(events, policy)` picks the action
-  and gives a reason; `react` carries it out. The snapshot already holds the new facts.
+  and gives a reason; `react` carries it out. The snapshot already holds the new facts, a rush
+  order included. The answer names the steps that left the frozen window (`released_from_frozen`).
 - `what_if(snapshot, policy, scenarios)`: a scenario is a named alternate policy. The answer
   compares each one with the base plan.
-- `explain_late(answer, order)` and `why_this_order(answer, first, second)`.
+- `explain_late(answer, order, policy)` and `why_this_order(answer, first, second, policy)`. They
+  refuse a policy other than the plan's own, and need `answer.evidence`, which the JSON leaves out.
 
 Every answer carries `source`: `engine`, `version`, `run_id`, `method`, `as_of`, and
 `policy` = `{id, version, digest}`. Numbers leave as decimal strings.
