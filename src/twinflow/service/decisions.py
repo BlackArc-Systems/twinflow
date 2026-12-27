@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import Field, model_validator
 
 from twinflow.application.decision_tools import DecisionTools, ScheduleRequestError
-from twinflow.application.solver_port import UnsupportedSolver
+from twinflow.application.solver_port import MAX_SCHEDULE_SECONDS, UnsupportedSolver
 from twinflow.application.workspace import Workspace
 from twinflow.data.errors import DataError, EventConflictError
 from twinflow.scheduling import SCHEMA_VERSION
@@ -51,7 +51,7 @@ class ScheduleRequest(StrictModel):
 
     request: dict[str, Any]
     backend: str = Field(default="baseline", min_length=1, max_length=200)
-    time_limit: float = Field(default=10, gt=0, le=30, allow_inf_nan=False)
+    time_limit: float = Field(default=10, gt=0, le=MAX_SCHEDULE_SECONDS, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -81,7 +81,7 @@ class ScheduleUploadCommitRequest(ScheduleUploadPreviewRequest):
 
 class ScheduleSolveRequest(StrictModel):
     backend: str = Field(default="baseline", min_length=1, max_length=200)
-    time_limit: float = Field(default=10, gt=0, le=30, allow_inf_nan=False)
+    time_limit: float = Field(default=10, gt=0, le=MAX_SCHEDULE_SECONDS, allow_inf_nan=False)
 
 
 def _unsupported_solver(exc: UnsupportedSolver) -> JSONResponse:

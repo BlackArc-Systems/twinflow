@@ -25,6 +25,7 @@ from twinflow.scheduling import (
 from twinflow.scheduling import available_solvers as registered_solvers
 
 __all__ = [
+    "MAX_SCHEDULE_SECONDS",
     "SolverDescription",
     "SolverRegistry",
     "UnsupportedSolver",
@@ -32,6 +33,10 @@ __all__ = [
     "build_solver",
     "registry",
 ]
+
+MAX_SCHEDULE_SECONDS = 30
+"""The longest time limit of one schedule solve, on every surface. A safety limit of the
+service, not a business choice, so it is not a setting."""
 
 
 class SolverDescription(BaseModel):

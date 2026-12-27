@@ -40,7 +40,7 @@ __all__ = ["CATALOGUE", "SPECS", "describe_capabilities"]
 GRACE_SECONDS = 15.0
 DEFAULT_TIMEOUT_SECONDS = 30.0
 ERP_TIMEOUT_SECONDS = 60.0
-SCHEDULE_TIMEOUT_SECONDS = 30.0 + GRACE_SECONDS  # schedule time_limit is capped at 30
+SCHEDULE_TIMEOUT_SECONDS = solver_port.MAX_SCHEDULE_SECONDS + GRACE_SECONDS
 
 # The distribution sources a plan simulation can draw from (TF-004 COMP-132, REQ-139).
 SIMULATION_SOURCES = ("deterministic", "profile", "capsule")

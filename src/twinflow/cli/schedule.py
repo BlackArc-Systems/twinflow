@@ -13,11 +13,9 @@ import json
 from pathlib import Path
 from typing import NoReturn
 
-from twinflow.application.solver_port import UnsupportedSolver, build_solver
+from twinflow.application.solver_port import MAX_SCHEDULE_SECONDS, UnsupportedSolver, build_solver
 from twinflow.scheduling import ScheduleIssue, parse_request, solve
 from twinflow.scheduling.seam import OptionalDependencyError
-
-MAX_TIME_LIMIT_SECONDS = 30.0  # the same cap the REST and MCP surfaces enforce
 
 
 def _refuse(parser: argparse.ArgumentParser, message: str, code: str, path: str) -> NoReturn:
@@ -33,10 +31,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--solver", default="baseline", help="a registered solver name")
     parser.add_argument("--time-limit", type=float, help="seconds; default: the profile budget")
     args = parser.parse_args(argv)
-    if args.time_limit is not None and args.time_limit > MAX_TIME_LIMIT_SECONDS:
-        message = (
-            f"budget_seconds must be at most {MAX_TIME_LIMIT_SECONDS:g}, got {args.time_limit}"
-        )
+    if args.time_limit is not None and args.time_limit > MAX_SCHEDULE_SECONDS:
+        message = f"budget_seconds must be at most {MAX_SCHEDULE_SECONDS}, got {args.time_limit}"
         _refuse(parser, message, "budget", "budget_seconds")
     try:
         content = args.request.read_bytes()

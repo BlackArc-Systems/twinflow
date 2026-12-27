@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from twinflow.application.artifacts import ArtifactKind
 from twinflow.application.linear_draft import LinearDraft
-from twinflow.application.solver_port import SolverDescription
+from twinflow.application.solver_port import MAX_SCHEDULE_SECONDS, SolverDescription
 from twinflow.erp.build import RushOrder
 from twinflow.erp.issues import ErpIssue
 from twinflow.erp.profile import PlanningProfile
@@ -138,7 +138,7 @@ class SolveScheduleSnapshotInput(ToolInput):
     snapshot_id: Ident
     request_key: Ident
     backend: Ident = "baseline"  # any registered solver name (REQ-088)
-    time_limit: float = Field(default=10, gt=0, le=30, allow_inf_nan=False)
+    time_limit: float = Field(default=10, gt=0, le=MAX_SCHEDULE_SECONDS, allow_inf_nan=False)
 
 
 class ScheduleBaselineInput(ToolInput):
@@ -188,7 +188,7 @@ class ScheduleOperationsInput(ToolInput):
     request: dict[str, Any]
     request_key: Ident
     backend: Ident = "baseline"  # any registered solver name (REQ-088)
-    time_limit: float = Field(default=10, gt=0, le=30, allow_inf_nan=False)
+    time_limit: float = Field(default=10, gt=0, le=MAX_SCHEDULE_SECONDS, allow_inf_nan=False)
 
 
 class ProposeActionInput(ToolInput):
