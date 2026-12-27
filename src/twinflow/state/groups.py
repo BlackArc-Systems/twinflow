@@ -25,9 +25,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
 
+from twinflow.alerts import DEFAULT_ALERTS, StockAlertSettings
 from twinflow.state.issues import Issue, did_you_mean, number_or_issue, unknown_keys
 from twinflow.state.records import Snapshot
-from twinflow.state.stock_alerts import DEFAULT_ALERTS, StockAlertSettings
 
 StockBy = Literal["days_of_cover", "units"]
 Aggregate = Literal["none", "family"]

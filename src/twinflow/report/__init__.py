@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from twinflow.alerts import DEFAULT_REPORT_ALERTS, RunReportSettings
 from twinflow.instrumentation.kpis import KpiSet
 from twinflow.report.decision import write
 from twinflow.report.decision_store import publish_to_workspace
 from twinflow.report.kpi_json import KpiJsonSidecar
-from twinflow.report.report_alerts import DEFAULT_REPORT_ALERTS, RunReportSettings
 from twinflow.report.run_view import run_view_model
 from twinflow.report.sweep_view import SWEEP_REPORT, sweep_view_model
 

@@ -34,8 +34,10 @@ ShiftCrossing = Literal["forbid", "pause", "finish_unattended"]
 
 
 VendorSwapRule = Literal["never", "when_faster"]
-MaterialOrder = Literal["due", "class"]
 """When an outside operation may go to one of its `outside_alternates`."""
+
+MaterialOrder = Literal["due", "class"]
+"""Who gets scarce material first: the earliest due date, or the higher weight class."""
 
 
 class ProfileError(ValueError):

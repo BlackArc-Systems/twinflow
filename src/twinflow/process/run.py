@@ -29,6 +29,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from twinflow.alerts import ForecastLimits
 from twinflow.model.loader import dump_document, parse_document
 from twinflow.process.canvas import Canvas, CanvasError, load_canvas
 from twinflow.process.compile import CompileError
@@ -44,7 +45,7 @@ from twinflow.process.overlay import (
 )
 from twinflow.process.records import HELPER_KINDS, ScenarioRun, with_identity
 from twinflow.process.results import build_results, results_problems, scenario_label
-from twinflow.process.settings import AnalysisSettings, load_analysis_settings
+from twinflow.process.settings import AnalysisSettings, forecast_limits, load_analysis_settings
 from twinflow.process.simulate import RunStart, simulate
 from twinflow.process.state import STATE_FILE, LoadedState, ProjectError, load_state
 from twinflow.process.sweeps import RunFn, break_evens, volume_sweep
@@ -96,8 +97,9 @@ def _canvas_file(folder: Path, raw_twin: Mapping[str, Any] | None) -> Path:
     return folder / CANVAS_FILES[0]
 
 
-def load_project(folder: str | Path) -> Project:
-    """Read the config of a project folder. Raises ProjectError naming every problem."""
+def load_project(folder: str | Path, limits: ForecastLimits | None = None) -> Project:
+    """Read the config of a project folder; `limits` win over its own file.
+    Raises ProjectError naming every problem."""
     root = Path(folder)
     twin = root / TWIN_FILE
     raw_twin: Any = None
@@ -138,7 +140,8 @@ def load_project(folder: str | Path) -> Project:
                 for i in exc.issues
             ]
         ) from exc
-    return Project(root, canvas, overlay, load_analysis_settings(root), rel, raw_twin is not None)
+    settings = load_analysis_settings(root, limits)
+    return Project(root, canvas, overlay, settings, rel, raw_twin is not None)
 
 
 def _resolve(folder: Path, path: Path | str) -> Path:
@@ -191,8 +194,9 @@ def _plan(
     runs: int,
     seed: int,
     horizon_days: float | None,
+    limits: ForecastLimits | None = None,
 ) -> _Plan:
-    project = load_project(folder)
+    project = load_project(folder, limits)
     whatif = _whatifs(folder, whatifs)
     applied = apply_whatifs(project.canvas, project.overlay, [whatif] if whatif else [])
     loaded = None
@@ -291,8 +295,10 @@ def run_project(
     labels: Mapping[str, Any] | None = None,
     progress: Progress | None = None,
     cancelled: Cancelled | None = None,
+    limits: ForecastLimits | None = None,
 ) -> dict[str, Any]:
-    """Run one request on a project folder; the results contract (D-193)."""
+    """Run one request on a project folder; the results contract (D-193). `limits` decide
+    which open jobs a forecast calls late or at risk; left out, the project's file does."""
     if request not in REQUESTS:
         raise ProjectError(
             [_issue(f'"{request}" is not a request.', fix=f"Use one of {', '.join(REQUESTS)}.")]
@@ -303,7 +309,13 @@ def run_project(
         )
     root = Path(folder)
     plan = _plan(
-        root, state=state, whatifs=whatifs, runs=runs, seed=seed, horizon_days=horizon_days
+        root,
+        state=state,
+        whatifs=whatifs,
+        runs=runs,
+        seed=seed,
+        horizon_days=horizon_days,
+        limits=limits,
     )
     plan = replace(plan, fit=request != "forecast")
     settings = plan.project.settings
@@ -1433,6 +1445,7 @@ __all__ = [
     "apply_setup_changes",
     "check_project",
     "describe_setup",
+    "forecast_limits",
     "live_meta",
     "live_run",
     "load_project",

@@ -16,8 +16,8 @@ from pathlib import Path
 from statistics import mean
 from typing import Any, Literal
 
+from twinflow.alerts import DEFAULT_REPORT_ALERTS, RunReportSettings
 from twinflow.report.levers import lever_label, lever_rows, plain
-from twinflow.report.report_alerts import DEFAULT_REPORT_ALERTS, RunReportSettings
 from twinflow.report.run_detail import DETAIL_FILE, PLAN_FILE
 
 TimeUnit = Literal["minutes", "hours", "days"]

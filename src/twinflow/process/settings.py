@@ -19,6 +19,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from twinflow.alerts import ForecastLimits
 from twinflow.model.loader import parse_document
 
 DEFAULTS_FILE = "process-defaults.yaml"
@@ -155,11 +156,31 @@ def _default_settings() -> AnalysisSettings:
     return AnalysisSettings.from_block(_package_defaults()["analysis"])
 
 
-def load_analysis_settings(project_dir: str | Path | None = None) -> AnalysisSettings:
-    """Analysis settings for a project folder (package defaults when it has none)."""
+def load_analysis_settings(
+    project_dir: str | Path | None = None, limits: ForecastLimits | None = None
+) -> AnalysisSettings:
+    """Analysis settings for a project folder (package defaults when it has none). `limits`
+    from the caller win over the project's file."""
     if project_dir is None:
-        return AnalysisSettings.default()
-    return AnalysisSettings.from_block(load_defaults(project_dir).get("analysis") or {})
+        settings = AnalysisSettings.default()
+    else:
+        settings = AnalysisSettings.from_block(load_defaults(project_dir).get("analysis") or {})
+    if limits is not None:
+        return dataclasses.replace(settings, **dataclasses.asdict(limits))
+    # A file from before `risk_chance` existed may hold a low `late_chance` alone: still valid.
+    if settings.risk_chance != AnalysisSettings.default().risk_chance:
+        _limits_of(settings)
+    return settings
+
+
+def forecast_limits(project_dir: str | Path | None = None) -> ForecastLimits:
+    """The forecast limits in force for a project folder: its own file over the package's.
+    Raises ValueError when risk_chance is above late_chance."""
+    return _limits_of(load_analysis_settings(project_dir))
+
+
+def _limits_of(settings: AnalysisSettings) -> ForecastLimits:
+    return ForecastLimits(settings.late_chance, settings.risk_chance, settings.many_late)
 
 
 # --- config digest -------------------------------------------------------------------------------

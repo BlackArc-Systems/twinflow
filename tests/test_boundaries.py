@@ -693,8 +693,9 @@ _USER_CODE_FREE_PACKAGES = (
     "engines",
     "state",
 )
-# `twinflow.state` is pure: stdlib, numpy and polars only (D-131, D-140).
-_STATE_ALLOWED_PREFIXES = ("numpy", "polars", "twinflow.state")
+# `twinflow.state` is pure: stdlib, numpy and polars only (D-131, D-140), plus the plain limit
+# records of `twinflow.alerts`, which itself imports the standard library alone.
+_STATE_ALLOWED_PREFIXES = ("numpy", "polars", "twinflow.state", "twinflow.alerts")
 # No pandas, networkx or pyarrow anywhere in the TF-006 packages (D-140).
 _TF006_BANNED_PREFIXES = ("pandas", "networkx", "pyarrow")
 
@@ -735,6 +736,14 @@ def test_state_imports_no_other_twinflow_package() -> None:
         if not _state_allows(name)
     ]
     assert offenders == [], offenders
+
+
+def test_the_limit_records_import_the_standard_library_alone() -> None:
+    """Layers that may import nothing above them share `twinflow.alerts`, so it stays pure."""
+    names = [name for _, name in _all_imports(SRC / "alerts.py")]
+    assert [n for n in names if n.split(".", 1)[0] not in sys.stdlib_module_names] == []
+    assert _state_allows("twinflow.alerts") and _flow_allows("twinflow.alerts")
+    assert not _state_allows("twinflow.alertsx") and not _flow_allows("twinflow.alertsx")
 
 
 def test_tf006_packages_use_no_pandas_networkx_or_pyarrow() -> None:
@@ -857,6 +866,7 @@ _FLOW_ALLOWED_PREFIXES = (
     "pydantic_core",
     "twinflow.flow",
     "twinflow.erp",
+    "twinflow.alerts",  # the plain limit records of the reports
     "twinflow.application.portfolio_port",  # the one adapter to the portfolio and the K table
 )
 _CLOCK_MODULES = ("time", "sched")

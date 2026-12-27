@@ -12,8 +12,8 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
+from twinflow.alerts import DEFAULT_REPORT_ALERTS, RunReportSettings
 from twinflow.report.levers import lever_rows, point_label
-from twinflow.report.report_alerts import DEFAULT_REPORT_ALERTS, RunReportSettings
 
 SWEEP_REPORT = "sweep.html"
 

@@ -1,4 +1,4 @@
-"""`forecast.late_chance`, `forecast.risk_chance` and `forecast.many_late` decide every late word.
+"""The forecast limits `late_chance`, `risk_chance` and `many_late` decide the late words.
 
 The late list and the "likely late" count are two views of one rule, so both read the same
 setting. The config digest of a default setup is pinned: a new setting is left out of it
@@ -7,16 +7,20 @@ while it holds its default.
 
 from __future__ import annotations
 
+import shutil
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
 from process_records_fixture import canvas, facts, overlay, run
 
+from twinflow import process
+from twinflow.alerts import ForecastLimits
 from twinflow.process.analysis import forecast
 from twinflow.process.results import build_results
-from twinflow.process.run import _forecast_metrics
-from twinflow.process.settings import AnalysisSettings, config_digest
+from twinflow.process.run import _forecast_metrics, run_project
+from twinflow.process.settings import AnalysisSettings, config_digest, load_analysis_settings
 
 # Open jobs with their due hours: j1 is late in 1 of 2 runs, j2 in both.
 DUE = {"j1": 18.0, "j2": 60.0}
@@ -59,3 +63,73 @@ def test_the_default_config_digest_is_unchanged_and_a_new_value_moves_it() -> No
     assert config_digest(c, overlay(c), s) == DEFAULT_DIGEST
     for change in ({"risk_chance": 0.3}, {"many_late": 0.6}):
         assert config_digest(c, overlay(c), replace(s, **change)) != DEFAULT_DIGEST
+
+
+# --- the project's file and the caller's limits ------------------------------------------------
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Path:
+    """A project whose own file says likely late from 0.6 and at risk from 0.3."""
+    text = "analysis:\n  forecast: {late_chance: 0.6, risk_chance: 0.3}\n"
+    (tmp_path / "process-defaults.yaml").write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+def _limits(settings: AnalysisSettings) -> tuple[float, float, float]:
+    return settings.late_chance, settings.risk_chance, settings.many_late
+
+
+def test_the_projects_file_applies_when_the_caller_passes_nothing(folder: Path) -> None:
+    assert _limits(load_analysis_settings(folder)) == (0.6, 0.3, 0.5)
+    assert process.forecast_limits(folder) == ForecastLimits(0.6, 0.3, 0.5)
+
+
+def test_the_package_file_gives_the_limits_of_a_project_without_its_own(tmp_path: Path) -> None:
+    assert process.forecast_limits(tmp_path) == ForecastLimits(0.5, 0.2, 0.5)
+
+
+def test_the_limits_a_caller_passes_win_over_the_file(folder: Path) -> None:
+    passed = ForecastLimits(late_chance=0.4, risk_chance=0.1, many_late=0.9)
+    settings = load_analysis_settings(folder, passed)
+    assert _limits(settings) == (0.4, 0.1, 0.9)
+    assert replace(settings, late_chance=0.6, risk_chance=0.3, many_late=0.5) == (
+        load_analysis_settings(folder)
+    )
+
+
+def test_a_file_that_sets_risk_above_late_is_refused(tmp_path: Path) -> None:
+    text = "analysis:\n  forecast: {risk_chance: 0.7}\n"
+    (tmp_path / "process-defaults.yaml").write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="risk_chance"):
+        load_analysis_settings(tmp_path)
+
+
+def test_an_older_file_with_only_a_low_late_chance_still_loads(tmp_path: Path) -> None:
+    """Such a file was valid before `risk_chance` existed: no job is then at risk."""
+    text = "analysis:\n  forecast: {late_chance: 0.1}\n"
+    (tmp_path / "process-defaults.yaml").write_text(text, encoding="utf-8")
+    assert load_analysis_settings(tmp_path).late_chance == 0.1
+    with pytest.raises(ValueError, match="risk_chance"):
+        process.forecast_limits(tmp_path)
+
+
+def test_a_project_run_counts_late_jobs_by_the_passed_limits(tmp_path: Path) -> None:
+    target = tmp_path / "project"
+    shutil.copytree(Path(__file__).parent / "fixtures" / "project", target)
+
+    def metrics(limits: ForecastLimits | None) -> dict[str, Any]:
+        doc = run_project(
+            target,
+            request="forecast",
+            state=Path("state.yaml"),
+            whatifs=[],
+            runs=2,
+            seed=7,
+            limits=limits,
+        )
+        return dict(doc["metrics"])
+
+    everyone = metrics(ForecastLimits(late_chance=0.0, risk_chance=0.0, many_late=0.5))
+    assert everyone["likely_late"] == everyone["on_time_of"] == 4
+    assert metrics(None)["likely_late"] < 4

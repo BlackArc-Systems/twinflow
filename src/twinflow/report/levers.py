@@ -11,7 +11,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from twinflow.report.report_alerts import DEFAULT_REPORT_ALERTS
+from twinflow.alerts import DEFAULT_REPORT_ALERTS
 
 _PATH = re.compile(r"^(?P<section>[a-z_]+)\[(?P<name>[^\]]+)\]\.(?P<field>.+)$")
 _POOL = re.compile(r"^labor\.pools\[(?P<name>[^\]]+)\]\.(?P<field>.+)$")
