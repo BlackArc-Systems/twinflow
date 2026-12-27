@@ -27,6 +27,7 @@ from typing import Literal, cast
 
 from twinflow.state.issues import Issue, did_you_mean, number_or_issue, unknown_keys
 from twinflow.state.records import Snapshot
+from twinflow.state.stock_alerts import DEFAULT_ALERTS, StockAlertSettings
 
 StockBy = Literal["days_of_cover", "units"]
 Aggregate = Literal["none", "family"]
@@ -131,12 +132,16 @@ def _number(value: float) -> str:
     return str(int(value)) if value.is_integer() else repr(value)
 
 
-def default_views() -> dict[str, GroupedView]:
+def default_views(alerts: StockAlertSettings = DEFAULT_ALERTS) -> dict[str, GroupedView]:
     """The views that always exist (D-138): `full` and `family` (low < 3 <= ok < 10 <= high
-    days of cover, the same bands as the RL repo's family view)."""
+    days of cover by default, the same bands as the RL repo's family view)."""
     family = StockGroups(
         by="days_of_cover",
-        levels=(Level("low", 3.0), Level("ok", 10.0), Level("high")),
+        levels=(
+            Level("low", alerts.low_cover_days),
+            Level("ok", alerts.high_cover_days),
+            Level("high"),
+        ),
         aggregate="family",
     )
     return {
@@ -316,10 +321,13 @@ def _view(
 
 
 def parse_state_groups(
-    raw: object, things: Sequence[str] = (), path: str = "state_groups"
+    raw: object,
+    things: Sequence[str] = (),
+    path: str = "state_groups",
+    alerts: StockAlertSettings = DEFAULT_ALERTS,
 ) -> tuple[dict[str, GroupedView], list[Issue]]:
     """The built-in views plus every valid user view; a bad view is reported and left out."""
-    views = default_views()
+    views = default_views(alerts)
     issues: list[Issue] = []
     if raw is None:
         return views, issues
