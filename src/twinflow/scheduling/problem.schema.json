@@ -240,7 +240,7 @@
     },
     "ExpediteOverride": {
       "additionalProperties": false,
-      "description": "Raise a job to weight class 4 and optionally pull its due date in (D-066).",
+      "description": "Raise a job to the profile's `expedite_class` and optionally pull its due in (D-066).",
       "properties": {
         "due": {
           "anyOf": [
@@ -1668,7 +1668,7 @@
     },
     "SchedulingProfile": {
       "additionalProperties": false,
-      "description": "Plant policy: class weights, objective, frozen zone, solve budget, robustness targets.\n\nField defaults reproduce today's behavior: lexicographic makespan, baseline solver.\n`method_params` maps a solver name to its scalar settings (`SolveContext.params`, D-070).\nPortfolio fields (D-078..D-080): `default_portfolio` pipelines, `workers` processes,\n`menu_axes` of the Pareto menu, `load_weights` and the reschedule `churn_weight`.",
+      "description": "Plant policy: class weights, objective, frozen zone, solve budget, robustness targets.\n\nField defaults reproduce today's behavior: lexicographic makespan, baseline solver.\n`method_params` maps a solver name to its scalar settings (`SolveContext.params`, D-070).\nPortfolio fields (D-078..D-080): `default_portfolio` pipelines, `workers` processes,\n`menu_axes` of the Pareto menu, `load_weights` and the reschedule `churn_weight`.\n`expedite_class` is the weight class an expedite override gives.",
       "properties": {
         "churn_weight": {
           "default": 0.0,
@@ -1698,6 +1698,16 @@
           "minItems": 1,
           "title": "Default Portfolio",
           "type": "array"
+        },
+        "expedite_class": {
+          "default": 4,
+          "enum": [
+            1,
+            2,
+            4
+          ],
+          "title": "Expedite Class",
+          "type": "integer"
         },
         "frozen_zone": {
           "anyOf": [

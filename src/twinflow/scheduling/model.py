@@ -355,7 +355,7 @@ class LockOverride(_OverrideBase):
 
 
 class ExpediteOverride(_OverrideBase):
-    """Raise a job to weight class 4 and optionally pull its due date in (D-066)."""
+    """Raise a job to the profile's `expedite_class` and optionally pull its due in (D-066)."""
 
     kind: Literal["expedite"] = "expedite"
     hardness: Literal["hard"]
@@ -546,6 +546,7 @@ class SchedulingProfile(_Contract):
     `method_params` maps a solver name to its scalar settings (`SolveContext.params`, D-070).
     Portfolio fields (D-078..D-080): `default_portfolio` pipelines, `workers` processes,
     `menu_axes` of the Pareto menu, `load_weights` and the reschedule `churn_weight`.
+    `expedite_class` is the weight class an expedite override gives.
     """
 
     id: Id = "default"
@@ -566,6 +567,7 @@ class SchedulingProfile(_Contract):
     load_weights: LoadWeights | None = None
     churn_weight: NonNegFloat = 0.0
     workers: int = Field(default=1, ge=1, le=16)
+    expedite_class: WeightClass = 4
 
     @model_validator(mode="after")
     def _class_weights_cover_each_class(self) -> Self:

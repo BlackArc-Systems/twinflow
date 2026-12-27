@@ -35,6 +35,7 @@ from twinflow.scheduling.model import (
     ScheduleIssue,
     SolveRequest,
     SplitOverride,
+    WeightClass,
 )
 
 _KIND_RANK: dict[str, int] = {
@@ -57,6 +58,7 @@ class _State:
     jobs: dict[str, Job]
     op_owner: dict[str, str]
     machine_ids: frozenset[str]
+    expedite_class: WeightClass
     held_job_ids: list[str] = field(default_factory=list)
     held_job_set: set[str] = field(default_factory=set)
     held_op_ids: set[str] = field(default_factory=set)
@@ -83,6 +85,7 @@ def apply_overrides(request: SolveRequest) -> CompiledProblem:
         jobs={job.id: job for job in problem.jobs},
         op_owner={op.id: job.id for job in problem.jobs for op in job.operations},
         machine_ids=frozenset(machine.id for machine in problem.machines),
+        expedite_class=request.profile.expedite_class,
     )
     for index, override in _ordered(request.overrides):
         _apply_one(state, override, f"overrides[{index}]")
@@ -342,18 +345,21 @@ def _apply_priority(state: _State, priority: PriorityOverride, path: str) -> Non
 
 
 def _apply_expedite(state: _State, expedite: ExpediteOverride, path: str) -> None:
-    """Class 4; due becomes min(due, given due), or the given due when the job has none."""
+    """The profile's `expedite_class`; due becomes min(due, given due), or the given due when
+    the job has none."""
     targets = _job_targets(state, expedite.job_id)
     if targets is None:
         _unknown(state, path, expedite.id, f"job {expedite.job_id}")
         return
-    _update_job(state, targets, lambda job: _expedited(job, expedite.due))
+    weight_class = state.expedite_class
+    _update_job(state, targets, lambda job: _expedited(job, expedite.due, weight_class))
 
 
-def _expedited(job: Job, due: float | None) -> Job:
+def _expedited(job: Job, due: float | None, weight_class: WeightClass) -> Job:
     if due is not None and job.due is not None:
         due = min(job.due, due)
-    return job.model_copy(update={"weight_class": 4, "due": job.due if due is None else due})
+    update = {"weight_class": weight_class, "due": job.due if due is None else due}
+    return job.model_copy(update=update)
 
 
 # --- exclude_machine and prefer_machine -----------------------------------------------------
