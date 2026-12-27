@@ -14,9 +14,9 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 ## Import rules (enforced in tests/test_boundaries.py)
 
 - `flow` may import the standard library, pydantic, the `twinflow.scheduling` facade,
-  `twinflow.erp`, `twinflow.execution.policy` and `twinflow.application.portfolio_port`, the one
-  adapter to the portfolio and the K table. Nothing else from `application`, and never an
-  algorithm leaf, the kernel, numpy or ortools.
+  `twinflow.erp` and `twinflow.application.portfolio_port`, the one adapter to the portfolio and
+  the K table. Nothing else from `application`, and never an algorithm leaf, the kernel, numpy or
+  ortools.
 - `scheduling` and `erp` never import `flow`.
 - `flow` never reads a clock. `as_of` is an input.
 
@@ -77,6 +77,8 @@ All in `twinflow.flow`, each taking `policy` as a preset name or a full policy:
   solver was refused.
 - `plan`, `react` and `what_if` take `overrides`, a planner's own orders such as an expedite. They
   go to the engine unchanged. `react` uses them only when the events call for a new plan.
+  A lock frees only its own step from the frozen window. Later frozen steps keep their place, so a
+  lock to a much later start can leave no plan.
 - `react(snapshot, previous_plan, events, policy, ...)`: `decide(events, policy)` picks the action
   and gives a reason; `react` carries it out. The snapshot already holds the new facts, a rush
   order included. The answer names the steps that left the frozen window (`released_from_frozen`).

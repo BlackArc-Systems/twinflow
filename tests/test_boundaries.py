@@ -857,7 +857,6 @@ _FLOW_ALLOWED_PREFIXES = (
     "pydantic_core",
     "twinflow.flow",
     "twinflow.erp",
-    "twinflow.execution.policy",
     "twinflow.application.portfolio_port",  # the one adapter to the portfolio and the K table
 )
 _CLOCK_MODULES = ("time", "sched")
@@ -899,7 +898,7 @@ def _clock_reads(path: pathlib.Path) -> list[str]:
     return calls + imports
 
 
-def test_flow_imports_only_the_facade_erp_and_the_simulation_policy() -> None:
+def test_flow_imports_only_what_its_rule_names() -> None:
     files = _existing_py(FLOW)
     offenders = [
         f"{p.relative_to(ROOT)}:{line} -> {name}"
@@ -918,6 +917,7 @@ def test_flow_import_rule_rejects_engine_internals_and_math_libraries() -> None:
         "twinflow.scheduling.model",
         "twinflow.scheduling.learning.ktable",
         "twinflow.application.planning",
+        "twinflow.execution.policy",
         "numpy",
         "ortools",
     ):
