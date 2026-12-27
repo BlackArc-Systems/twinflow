@@ -549,6 +549,10 @@ Each built operation gets a shift-crossing rule from the `[erp]` table of the pl
 
 The values are `"forbid"` (the operation must fit inside one working interval), `"pause"` (setup and run stop at a break and go on in the next shift) and `"finish_unattended"` (the operation must start inside working time, then runs on to its end past the shift end, as an oven load does). A crew on a finish-unattended operation is needed for the setup only. Rush orders follow the same keys.
 
+## Material order (planning profile)
+
+`material_order` in the `[erp]` table says who gets scarce material first. `"due"` (the default) serves the earliest due date first, then the higher weight class. `"class"` serves the higher weight class first, then the earliest due date. The order id is the last tie-break in both.
+
 ## Planning window (horizon rule)
 
 `horizon_days` in the `[erp]` table (default 56) is the planning window, not a wall. Calendars and overtime are expanded past it to the expansion cap: `min(4 x horizon_days, 730)` real days after `as_of`. Work that does not fit inside the window is planned late inside the cap instead of failing the solve, and each plan names every job that ends past the window with the soft issue `capacity_beyond_horizon` (with the job's lineage). Set `hard_horizon = true` to make the window a wall again: calendars stop at the horizon end and the solver may not plan past it.

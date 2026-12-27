@@ -212,7 +212,7 @@ def _build(
     policy = profile.erp
     shop = build_shop_index(snapshot, policy)
     heads = job_heads(snapshot, policy)
-    plan = material_ready_times(snapshot, jobs_order(heads), policy)
+    plan = material_ready_times(snapshot, jobs_order(heads, policy), policy)
     running = running_machines(heads, shop, off_shift_pools(snapshot))
     jobs: list[Job] = []
     builder_issues: list[ErpIssue] = []

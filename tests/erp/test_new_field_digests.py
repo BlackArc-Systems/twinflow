@@ -54,7 +54,8 @@ def test_default_profile_digest_is_unchanged() -> None:
 
 
 def test_writing_a_default_out_loud_gives_the_same_digest() -> None:
-    text = 'expedite_class = 4\n[erp]\nuse_alternates = true\nvendor_swap = "never"\n'
+    erp = 'use_alternates = true\nvendor_swap = "never"\nmaterial_order = "due"\n'
+    text = f"expedite_class = 4\n[erp]\n{erp}"
     assert profile_digest(load_planning_profile(text)) == DEFAULT_PROFILE
 
 
@@ -63,6 +64,7 @@ def test_writing_a_default_out_loud_gives_the_same_digest() -> None:
     [
         "[erp]\nuse_alternates = false\n",
         '[erp]\nvendor_swap = "when_faster"\n',
+        '[erp]\nmaterial_order = "class"\n',
         "expedite_class = 2\n",
     ],
 )

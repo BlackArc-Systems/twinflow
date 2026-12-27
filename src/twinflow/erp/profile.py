@@ -34,6 +34,7 @@ ShiftCrossing = Literal["forbid", "pause", "finish_unattended"]
 
 
 VendorSwapRule = Literal["never", "when_faster"]
+MaterialOrder = Literal["due", "class"]
 """When an outside operation may go to one of its `outside_alternates`."""
 
 
@@ -59,9 +60,11 @@ class ErpPolicy(_Frozen):
     back: calendars stop at the horizon and the problem carries `horizon_end`.
 
     `use_alternates = false` keeps new work on its most preferred machines; `vendor_swap =
-    "when_faster"` sends outside work to the listed vendor with the shortest lead. Both are
-    left out of every dump at their default (`exclude_if`), so a profile signed before they
-    existed keeps its digest. Give any later field the same treatment.
+    "when_faster"` sends outside work to the listed vendor with the shortest lead.
+    `material_order` says who gets scarce material first: the earliest due date ("due") or the
+    higher weight class ("class"). All three are left out of every dump at their default
+    (`exclude_if`), so a profile signed before they existed keeps its digest. Give
+    any later field the same treatment.
     """
 
     class_weights: dict[Id, WeightClass] = Field(default_factory=dict)
@@ -81,6 +84,7 @@ class ErpPolicy(_Frozen):
     batch_shift_crossing: ShiftCrossing = "finish_unattended"
     use_alternates: StrictBool = Field(default=True, exclude_if=lambda value: value is True)
     vendor_swap: VendorSwapRule = Field(default="never", exclude_if=lambda value: value == "never")
+    material_order: MaterialOrder = Field(default="due", exclude_if=lambda value: value == "due")
 
 
 class PlanningProfile(_Frozen):

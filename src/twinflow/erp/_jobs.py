@@ -124,11 +124,14 @@ def job_heads(snapshot: ErpSnapshot, policy: ErpPolicy) -> list[JobHead]:
     return sorted(heads, key=lambda head: head.order.id)
 
 
-def jobs_order(heads: list[JobHead]) -> list[str]:
-    """Material priority: due (None last), weight class descending, order id (D-122)."""
+def jobs_order(heads: list[JobHead], policy: ErpPolicy) -> list[str]:
+    """Material priority (D-122): due (None last) then weight class descending, or the other
+    way round with `material_order = "class"`; the order id is the last tie-break."""
 
-    def key(head: JobHead) -> tuple[float, int, str]:
+    def key(head: JobHead) -> tuple[float, float, str]:
         due = math.inf if head.due is None else head.due
+        if policy.material_order == "class":
+            return (-head.weight_class, due, head.order.id)
         return (due, -head.weight_class, head.order.id)
 
     return [head.order.id for head in sorted(heads, key=key)]
