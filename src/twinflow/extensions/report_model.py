@@ -36,13 +36,12 @@ from twinflow.extensions.race import (
     iter_episodes,
     stat,
 )
+from twinflow.extensions.stock_alerts import DEFAULT_ALERTS, StockAlertSettings
 from twinflow.state.groups import GroupedView
 from twinflow.state.records import LEDGER_PARTS, Move, unflatten
 
 SCHEMA_VERSION = 1
 DAYS_PER_YEAR = 365
-LONG_CHECK_DAYS = 180
-LOW_STOCK_DAYS = 3  # the `family` view's low band: under 3 days of cover
 FALLBACK_BASELINE = "lowest_cover"
 WHAT_IF_PARTS = ("setup", "holding", "lost_sales")
 KEYS = (
@@ -101,7 +100,6 @@ COLOURS = frozenset(
     "black white grey gray red blue green yellow orange purple pink brown natural clear "
     "beige silver gold tan navy".split()
 )  # families named like this are colours, so a change between them is a colour change
-TOUCHY_SPREAD = 0.25  # tuning is touchy when settings spread more than 25% of the best
 
 
 # --- rounding ----------------------------------------------------------------------------------
@@ -527,13 +525,14 @@ def _cautions(
     tuning: Sequence[Mapping[str, Any]],
     horizon: int,
     long_check: Mapping[str, Any] | None,
+    alerts: StockAlertSettings,
 ) -> list[dict[str, str]]:
     """What to check before you switch, most important first (DATA-CONTRACT R6 rules)."""
     if best.policy == base.policy:
         return []
     out = []
     pass_day = None if timing is None else timing["pass_day"]
-    if pass_day is not None and pass_day > 0.75 * horizon:
+    if pass_day is not None and pass_day > alerts.late_gain_share * horizon:
         body = (
             f"It is behind today's rule until day {pass_day} of {horizon}. "
             "Test a longer run before you commit."
@@ -542,7 +541,8 @@ def _cautions(
             body += f" {long_check['words']}"
         out.append(_caution("late_gain", "The gain comes late", body))
     mine, theirs = best.avg_stock, base.avg_stock
-    if mine is not None and theirs is not None and theirs > 0 and mine >= 1.5 * theirs:
+    ratio = alerts.more_stock_ratio
+    if mine is not None and theirs is not None and theirs > 0 and mine >= ratio * theirs:
         out.append(
             _caution(
                 "more_stock",
@@ -551,7 +551,8 @@ def _cautions(
                 "Check the room and the cash first.",
             )
         )
-    short = {f: s for f, s in _family_out(best, project).items() if s > 0.10}
+    out_shares = _family_out(best, project)
+    short = {f: s for f, s in out_shares.items() if s > alerts.runs_short_share}
     if short:
         family = max(short, key=lambda f: short[f])
         today = _family_out(base, project).get(family, 0.0)
@@ -568,7 +569,8 @@ def _cautions(
             )
         )
     end, end_today = best.stock_end, base.stock_end
-    if end is not None and end_today is not None and end < 0.7 * end_today:
+    floor = alerts.end_stock_ratio
+    if end is not None and end_today is not None and end < floor * end_today:
         out.append(
             _caution(
                 "end_stock",
@@ -619,13 +621,19 @@ def _daily_totals(
 
 
 def horizon_check(
-    project: Project, result: RaceResult, days: int = LONG_CHECK_DAYS
+    project: Project,
+    result: RaceResult,
+    days: int | None = None,
+    *,
+    alerts: StockAlertSettings = DEFAULT_ALERTS,
 ) -> dict[str, Any] | None:
-    """Run only the pick and the baseline (their race settings) for `days` days, on the
-    race's number of runs and seed, paired run by run (R23, the owner's yearly check).
+    """Run only the pick and the baseline (their race settings) for `days` days (default:
+    `alerts.long_check_days`), on the race's number of runs and seed, paired run by run
+    (R23, the owner's yearly check).
 
     None when the race is already that long, the pick is the baseline, or the engine sets
     its own horizon."""
+    days = alerts.long_check_days if days is None else days
     ranked = result.ranking()
     if not ranked:
         return None
@@ -711,7 +719,7 @@ def _policy_row(
     }
 
 
-def _products(project: Project) -> list[dict[str, Any]]:
+def _products(project: Project, alerts: StockAlertSettings) -> list[dict[str, Any]]:
     facts = project.facts
     return [
         {
@@ -720,7 +728,7 @@ def _products(project: Project) -> list[dict[str, Any]]:
             "abc": facts.abc.get(p),
             "demand_rate": _units(facts.demand_rate.get(p)),
             "max_storage": facts.max_storage.get(p),
-            "low_stock": _units(LOW_STOCK_DAYS * facts.demand_rate.get(p, 0.0)),
+            "low_stock": _units(alerts.low_cover_days * facts.demand_rate.get(p, 0.0)),
         }
         for p in facts.products
     ]
@@ -843,7 +851,7 @@ def _tuning_words(rows: Sequence[Mapping[str, Any]], touchy: bool) -> str:
     return words + " The settings were close, so a wrong pick costs little."
 
 
-def _tuning(result: RaceResult) -> list[dict[str, Any]]:
+def _tuning(result: RaceResult, alerts: StockAlertSettings) -> list[dict[str, Any]]:
     chosen = {r.policy: _settings(r.settings) for r in result.ranking()}
     groups: dict[str, list[dict[str, Any]]] = {}
     raw: dict[str, list[float]] = {}
@@ -864,7 +872,7 @@ def _tuning(result: RaceResult) -> list[dict[str, Any]]:
     for name, rows in groups.items():
         dollars = raw.get(name, [])
         spread = max(dollars) - min(dollars) if dollars else 0.0
-        touchy = bool(dollars) and spread > TOUCHY_SPREAD * abs(max(dollars))
+        touchy = bool(dollars) and spread > alerts.touchy_spread * abs(max(dollars))
         out.append(
             {
                 "policy": name,
@@ -1000,11 +1008,13 @@ def race_view_model(
     project: Project | None = None,
     *,
     long_check: Mapping[str, Any] | None = None,
+    alerts: StockAlertSettings = DEFAULT_ALERTS,
 ) -> dict[str, Any]:
     """The race as decision-first JSON for the report page (T-269, REQ-228, REQ-229).
 
     `long_check` is the output of `horizon_check` (R23); it lands at `delta.long_check`
-    and adds one sentence to the `late_gain` caution."""
+    and adds one sentence to the `late_gain` caution. `alerts` holds the thresholds for low
+    stock, touchy tuning and the cautions."""
     project = project or result.project
     settings = result.settings
     ranked = result.ranking()
@@ -1040,7 +1050,7 @@ def race_view_model(
         "twinflow_version": __version__,
         "about": about,
     }
-    tuning = _tuning(result)
+    tuning = _tuning(result, alerts)
     if not ranked or base is None:
         empty_note = "No rule finished the race. See the warnings."
         model.update({k: None for k in KEYS if k not in model})
@@ -1048,7 +1058,7 @@ def race_view_model(
             recommendation={"policy": None, "sentence": empty_note, "why": ""},
             floor=[], drivers=[], policies=[], example_runs={}, markov={}, leaks={},
             tuning=tuning, warnings=warnings + _warnings(result, ranked),
-            products=_products(project), families=_families(project),
+            products=_products(project, alerts), families=_families(project),
             parts=list(LEDGER_PARTS), views=_views(result, project),
             what_if=_what_if(), timing=None, cautions=[], economics=_economics(project),
             problems=_problems(result),
@@ -1117,7 +1127,7 @@ def race_view_model(
         drivers=drivers,
         parts=list(LEDGER_PARTS),
         policies=[_policy_row(r, project, base, settings.interval) for r in ranked],
-        products=_products(project),
+        products=_products(project, alerts),
         families=_families(project),
         example_runs=_example_runs(project, result, None if same else _typical(gaps)),
         markov={
@@ -1135,7 +1145,9 @@ def race_view_model(
         what_if=_what_if(),
         warnings=warnings + _warnings(result, ranked),
         timing=timing,
-        cautions=_cautions(best, base, project, timing, confidence, tuning, horizon, long_check),
+        cautions=_cautions(
+            best, base, project, timing, confidence, tuning, horizon, long_check, alerts
+        ),
         economics=_economics(project),
         problems=_problems(result),
         early_leader=early_leader_block(result, best.policy),

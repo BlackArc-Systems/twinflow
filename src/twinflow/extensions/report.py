@@ -17,16 +17,19 @@ from pathlib import Path
 from typing import Any
 
 from twinflow.extensions.race import RaceResult
+from twinflow.extensions.stock_alerts import DEFAULT_ALERTS, StockAlertSettings
 
 
-def race_report_model(result: RaceResult, *, long_check: bool = True) -> dict[str, Any]:
+def race_report_model(
+    result: RaceResult, *, long_check: bool = True, alerts: StockAlertSettings = DEFAULT_ALERTS
+) -> dict[str, Any]:
     """The race view model (TF-006 T-270). With `long_check`, the pick and the baseline also
-    run for 180 days so the yearly figure can be checked on the first screen (owner
-    decision 1)."""
+    run for `alerts.long_check_days` (180) so the yearly figure can be checked on the first
+    screen (owner decision 1)."""
     from twinflow.extensions.report_model import horizon_check, race_view_model
 
-    check = horizon_check(result.project, result) if long_check else None
-    return race_view_model(result, result.project, long_check=check)
+    check = horizon_check(result.project, result, alerts=alerts) if long_check else None
+    return race_view_model(result, result.project, long_check=check, alerts=alerts)
 
 
 def write_race_report(
@@ -35,13 +38,16 @@ def write_race_report(
     *,
     long_check: bool = True,
     model: dict[str, Any] | None = None,
+    alerts: StockAlertSettings = DEFAULT_ALERTS,
 ) -> Path:
     """Write the race as the decision view (B-14): `race.html` next to `race.json`.
-    Pass `model` when it is already built, so the long check runs once."""
+    Pass `model` when it is already built (`alerts` is then unused: the model has it), so the
+    long check runs once."""
     from twinflow.report import decision
 
-    view = model if model is not None else race_report_model(result, long_check=long_check)
-    return decision.write(path, view)
+    if model is None:
+        model = race_report_model(result, long_check=long_check, alerts=alerts)
+    return decision.write(path, model)
 
 
 __all__ = ["race_report_model", "write_race_report"]
