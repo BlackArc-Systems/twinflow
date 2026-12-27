@@ -11,6 +11,7 @@ facade imports no algorithm module, so importing this package never needs the op
 
 from twinflow.scheduling.baseline import BaselineSolver
 from twinflow.scheduling.drum import solve_with_drum
+from twinflow.scheduling.explain import late_facts, order_facts
 from twinflow.scheduling.features import problem_features
 from twinflow.scheduling.model import (
     SCHEMA_VERSION,
@@ -83,6 +84,7 @@ from twinflow.scheduling.registry import is_registered as is_registered_solver
 from twinflow.scheduling.seam import Feature, SolveContext, Solver
 from twinflow.scheduling.setups import SetupTable
 from twinflow.scheduling.solver import solve
+from twinflow.scheduling.stability import churn_percent
 from twinflow.scheduling.validator import parse_request, validate
 from twinflow.scheduling.verifier import verify
 
@@ -148,13 +150,16 @@ __all__ = [
     "WorkCenter",
     "apply_overrides",
     "available_solvers",
+    "churn_percent",
     "default_profile",
     "evaluate",
     "get_pareto_menu",
     "get_solver",
     "insert_rush_order",
     "is_registered_solver",
+    "late_facts",
     "load_profile",
+    "order_facts",
     "parse_request",
     "primary_kind",
     "problem_features",
