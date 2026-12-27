@@ -49,6 +49,10 @@ A rule implements `PriorityRule`: `index(state, op_id, machine_id, t, last_op_id
 float or a tuple of floats (compared lexicographically; higher first), with an optional
 `prepare(index)` the engine calls once at construction.
 
+**Tie break** (`tie_break`): equal rule indexes go by op id (`op_id`, the default), earliest
+job due (`due`, no due last), earliest material release (`release`) or largest job weight
+(`weight`); op id settles what remains.
+
 **Followers** (ATCS macro jobs, Pinedo p.93, p.448): a rule may also define
 `followers(state, op_id, machine_id) -> Sequence[str]`. When machine i decides next, the
 engine first asks for the followers of i's last placed op and places the first one that is
@@ -88,7 +92,7 @@ from twinflow.scheduling.kernel.index import OpData, OpOption, ProblemIndex
 from twinflow.scheduling.kernel.score import fast_values
 from twinflow.scheduling.model import ObjectiveSpec, Problem, Schedule, ScheduleIssue
 from twinflow.scheduling.objectives import primary_kind
-from twinflow.scheduling.seam import Feature, SolveContext
+from twinflow.scheduling.seam import Feature, ParamValue, SolveContext
 from twinflow.scheduling.timeline import (
     Gate,
     MachineTimeline,
@@ -104,6 +108,8 @@ from twinflow.scheduling.timeline import (
 )
 
 Mode = Literal["nondelay", "active"]
+TieBreak = Literal["op_id", "due", "release", "weight"]
+TIE_BREAKS: tuple[TieBreak, ...] = ("op_id", "due", "release", "weight")
 Priority = float | tuple[float, ...]
 """A rule's index: higher goes first; tuples compare level by level."""
 
@@ -706,10 +712,39 @@ def gt_branch(state: DispatchState) -> tuple[tuple[str, str], ...]:
 Followers = Callable[[DispatchState, str, str], Sequence[str]]
 
 
+def tie_break_param(params: Mapping[str, ParamValue]) -> TieBreak:
+    """The `tie_break` method param (default `op_id`); ValueError for an unknown value."""
+    value = params.get("tie_break", "op_id")
+    for known in TIE_BREAKS:
+        if value == known:
+            return known
+    raise ValueError(f"tie_break must be one of {', '.join(TIE_BREAKS)}")
+
+
+def _tie_rank(static: _Static, tie_break: TieBreak) -> tuple[int, ...]:
+    """Per op position, its rank among equal priorities (module docstring)."""
+    index = static.index
+
+    def key(p: int) -> tuple[float, int]:
+        job = index.jobs[index.ops[p].job_pos]
+        values: Mapping[TieBreak, float] = {
+            "op_id": 0.0,
+            "due": _INF if job.due is None else job.due,
+            "release": index.ops[p].release,
+            "weight": -job.weight,
+        }
+        return values[tie_break], static.op_rank[p]
+
+    ranks = [0] * len(index.ops)
+    for rank, p in enumerate(sorted(range(len(index.ops)), key=key)):
+        ranks[p] = rank
+    return tuple(ranks)
+
+
 class DispatchEngine:
     """List scheduling with a priority rule and the machine policy (module docstring)."""
 
-    __slots__ = ("_followers", "_mode", "_policy", "_rule", "_static")
+    __slots__ = ("_followers", "_mode", "_policy", "_rule", "_static", "_tie_rank")
 
     def __init__(
         self,
@@ -718,10 +753,12 @@ class DispatchEngine:
         *,
         mode: Mode = "nondelay",
         policy: MachinePolicy | None = None,
+        tie_break: TieBreak = "op_id",
     ) -> None:
         if mode not in ("nondelay", "active"):
             raise ValueError(f"unknown dispatch mode {mode!r}")
         self._static = _Static.build(index)
+        self._tie_rank = _tie_rank(self._static, tie_break)
         self._rule = rule
         self._mode = mode
         self._policy: MachinePolicy = policy or PreferredUnlessLate()
@@ -825,7 +862,7 @@ class DispatchEngine:
         return False
 
     def _ordered(self, state: DispatchState, m: int, t: float, conflict: list[int]) -> list[int]:
-        """`conflict` by rule index, highest first; ties by op id."""
+        """`conflict` by rule index, highest first; ties by the engine's tie break."""
         index = self._static.index
         machine_id = index.machines[m].id
         last = state.last_pos(m)
@@ -834,8 +871,8 @@ class DispatchEngine:
             p: _as_key(self._rule.index(state, index.op_ids[p], machine_id, t, last_id))
             for p in conflict
         }
-        by_id = sorted(conflict, key=self._static.op_rank.__getitem__)
-        return sorted(by_id, key=keys.__getitem__, reverse=True)
+        by_tie = sorted(conflict, key=self._tie_rank.__getitem__)
+        return sorted(by_tie, key=keys.__getitem__, reverse=True)
 
 
 def _as_key(value: Priority) -> tuple[float, ...]:
@@ -850,6 +887,8 @@ class DispatchSolver:
 
     `rule_factory` builds a fresh rule per solve (rules may keep prepared tables). Returns
     FEASIBLE with the primary objective, or UNKNOWN with the engine's or decoder's issue.
+    Param `tie_break` (`SolveContext.params`): one of `TIE_BREAKS`; any other value gives
+    UNKNOWN with `invalid_method_param`.
     """
 
     enforces_budget: ClassVar[bool] = True
@@ -883,7 +922,13 @@ class DispatchSolver:
         """One dispatch pass, cut off with `time_limit` at `context.deadline`."""
         started = time.perf_counter()
         index = ProblemIndex.build(problem)
-        engine = DispatchEngine(index, self._rule_factory(), mode=self._mode)
+        try:
+            tie_break = tie_break_param(context.params)
+        except ValueError as error:
+            path = f"profile.method_params.{self._name}"
+            issue = _issue("invalid_method_param", path, str(error))
+            return dispatched_schedule(self._name, issue, index, objective, context, started)
+        engine = DispatchEngine(index, self._rule_factory(), mode=self._mode, tie_break=tie_break)
         return dispatch_schedule(self._name, engine, index, objective, context, started)
 
 
