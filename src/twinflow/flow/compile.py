@@ -1,14 +1,25 @@
-"""Policy to engine profile: copies settings and converts units. It computes nothing else."""
+"""Policy to engine records: copies settings, converts units and checks that limits agree."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from typing import Any
 
+from twinflow.alerts import (
+    DEFAULT_ALERTS,
+    DEFAULT_REPORT_ALERTS,
+    ForecastLimits,
+    RunReportSettings,
+    StockAlertSettings,
+)
 from twinflow.erp.profile import ErpPolicy, PlanningProfile
 from twinflow.flow.policy import (
     RESCHEDULE,
     Job,
+    PolicyError,
     SchedulingPolicy,
+    resolve,
     stages,
 )
 from twinflow.scheduling import (
@@ -20,6 +31,20 @@ from twinflow.scheduling import (
 
 SECONDS_PER_MINUTE = 60.0
 SECONDS_PER_HOUR = 3600.0
+FORECAST_FIELDS = {"many_late_share": "many_late"}
+"""Policy name to record name, where the policy says more plainly what is measured."""
+
+
+@dataclass(frozen=True)
+class AlertRecords:
+    """The report limits in force. `forecast` is None when the caller gave no project numbers.
+
+    `dataclasses.asdict` gives every number; a caller stores them with the report.
+    """
+
+    stock: StockAlertSettings
+    run_report: RunReportSettings
+    forecast: ForecastLimits | None
 
 
 def to_profile(
@@ -58,6 +83,62 @@ def with_campaign_limit(request: SolveRequest, policy: SchedulingPolicy) -> Solv
 def plans_drum_first(policy: SchedulingPolicy, job: Job) -> bool:
     """Daily and what-if plans do, when the policy names a drum. Replans never do."""
     return job != "reschedule" and policy.constraints.drum_center is not None
+
+
+def alert_records(
+    policy: str | SchedulingPolicy | Mapping[str, Any],
+    *,
+    stock: StockAlertSettings | None = None,
+    forecast: ForecastLimits | None = None,
+) -> AlertRecords:
+    """The policy's report limits over the project's `stock` and `forecast` numbers.
+
+    A limit the policy leaves unset keeps the project's number, or the engine's default when
+    there is none. No project file holds the run report limits. The limits are checked after
+    they are put together, and a conflict names both numbers and where each came from.
+    """
+    alerts = resolve(policy).alerts
+    stock_set = alerts.stock.model_dump(exclude_none=True)
+    report_set = alerts.run_report.model_dump(exclude_none=True)
+    forecast_set = {
+        FORECAST_FIELDS.get(name, name): value
+        for name, value in alerts.forecast.model_dump(exclude_none=True).items()
+    }
+    if forecast_set and forecast is None:
+        raise PolicyError(
+            "forecast_limits_missing",
+            "alerts.forecast is set, and no project forecast limits were given to complete it",
+        )
+    stock_from = "project" if stock is not None else "engine default"
+    stock = stock or DEFAULT_ALERTS
+    _in_order("stock", ("low_cover_days", "high_cover_days"), stock, stock_set, stock_from)
+    for pair in (("risk_chance", "late_chance"), ("next_busy", "choke_busy")):
+        _in_order("run_report", pair, DEFAULT_REPORT_ALERTS, report_set, "engine default")
+    if forecast is not None:
+        _in_order("forecast", ("risk_chance", "late_chance"), forecast, forecast_set, "project")
+        forecast = replace(forecast, **forecast_set)
+    return AlertRecords(
+        stock=replace(stock, **stock_set),
+        run_report=replace(DEFAULT_REPORT_ALERTS, **report_set),
+        forecast=forecast,
+    )
+
+
+def _in_order(
+    section: str, pair: tuple[str, str], base: object, chosen: Mapping[str, float], base_from: str
+) -> None:
+    """Refuse a lower limit that is over its upper one; the two cover days may not be equal."""
+    low, high = (chosen.get(name, getattr(base, name)) for name in pair)
+    strict = section == "stock"
+    if low < high or (low == high and not strict):
+        return
+    first, second = (
+        f"alerts.{section}.{name} = {value:g} "
+        f"(from the {'policy' if name in chosen else base_from})"
+        for name, value in zip(pair, (low, high), strict=True)
+    )
+    rule = "below" if strict else "at most"
+    raise PolicyError("limits_conflict", f"{first} must be {rule} {second}")
 
 
 def move_tolerance(policy: SchedulingPolicy) -> float:

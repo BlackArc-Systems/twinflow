@@ -107,6 +107,7 @@ def _scenario_policy(base: SchedulingPolicy, scenario: Scenario) -> SchedulingPo
         if scenario.policy is not None:
             return resolve(scenario.policy)
         data = base.model_dump(mode="json")
+        data["alerts"] = base.alerts.model_dump(mode="json")  # left out of the dump while empty
         for path, value in scenario.changes.items():
             section, _, setting = path.partition(".")
             if not isinstance(data.get(section), dict) or setting not in data[section]:

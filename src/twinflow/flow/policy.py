@@ -63,6 +63,8 @@ Hours = Annotated[float, Field(ge=0, le=MAX_HOURS)]
 Minutes = Annotated[float, Field(ge=0, le=MAX_HOURS * 60)]
 Percent = Annotated[float, Field(ge=0, le=100)]
 Ratio = Annotated[float, Field(ge=0)]
+Share = Annotated[float, Field(ge=0, le=1)]
+Days = Annotated[float, Field(gt=0)]
 Pipelines = Annotated[tuple[Pipeline, ...], Field(min_length=1, max_length=MAX_SOLVERS)]
 
 
@@ -245,6 +247,54 @@ class HorizonSettings(_Settings):
     batch_shift_crossing: ShiftCrossing = _ERP.batch_shift_crossing
 
 
+class StockLimits(_Settings):
+    """When the stock pictures and the race report call something low, long or worth a look."""
+
+    low_cover_days: Days | None = None
+    high_cover_days: Days | None = None
+    long_check_days: int | None = Field(default=None, ge=1)
+    touchy_spread: Ratio | None = None
+    late_gain_share: Share | None = None
+    more_stock_ratio: Ratio | None = None
+    runs_short_share: Share | None = None
+    end_stock_ratio: Ratio | None = None
+
+
+class RunReportLimits(_Settings):
+    """When the run and sweep reports call an order late or a work center busy."""
+
+    late_chance: Share | None = None
+    risk_chance: Share | None = None
+    choke_busy: Share | None = None
+    next_busy: Share | None = None
+    many_late_on_time: Share | None = None
+    """The report reads "many late" when the share of orders on time is under this."""
+    small_gain: Share | None = None
+
+
+class ForecastAlertLimits(_Settings):
+    """When a process forecast calls open jobs late."""
+
+    late_chance: Share | None = None
+    risk_chance: Share | None = None
+    many_late_share: Share | None = None
+    """The forecast reads "many late" when more than this share of the jobs is likely late."""
+
+
+class AlertSettings(_Settings):
+    """When the reports raise a flag. None means that the policy does not set the limit.
+
+    An unset limit comes from the project, or else from the engine; see `alert_records`.
+    """
+
+    stock: StockLimits = StockLimits()
+    run_report: RunReportLimits = RunReportLimits()
+    forecast: ForecastAlertLimits = ForecastAlertLimits()
+
+
+NO_ALERTS = AlertSettings()
+
+
 class SchedulingPolicy(_Settings):
     """One named, versioned set of scheduling choices."""
 
@@ -257,6 +307,8 @@ class SchedulingPolicy(_Settings):
     constraints: ConstraintSettings = ConstraintSettings()
     setups: SetupSettings = SetupSettings()
     horizon: HorizonSettings = HorizonSettings()
+    # The default policy's digest is frozen, so a later field stays out at its default.
+    alerts: AlertSettings = Field(default=NO_ALERTS, exclude_if=lambda value: value == NO_ALERTS)
 
     @model_validator(mode="after")
     def _sections_agree(self) -> Self:

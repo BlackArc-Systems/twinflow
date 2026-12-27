@@ -14,8 +14,8 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 ## Import rules (enforced in tests/test_boundaries.py)
 
 - `flow` may import the standard library, pydantic, the `twinflow.scheduling` facade,
-  `twinflow.erp` and `twinflow.application.portfolio_port`, the one adapter to the portfolio and
-  the K table. Nothing else from `application`, and never an algorithm leaf, the kernel, numpy or
+  `twinflow.erp`, `twinflow.alerts` (the plain limit records) and
+  `twinflow.application.portfolio_port`, the one adapter to the portfolio and the K table. Nothing else from `application`, and never an algorithm leaf, the kernel, numpy or
   ortools.
 - `scheduling` and `erp` never import `flow`.
 - `flow` never reads a clock. `as_of` is an input.
@@ -33,6 +33,7 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 | `constraints` | `overtime`, `alternate_machines`, `alternate_penalty_minutes`, `max_family_campaign`, `outside_vendor_swap` (`never` or `when_faster`), `drum_center` | overtime and alternates on, no campaign limit, no swap |
 | `setups` | `family_param` (the setup parameter that names a step's family), `functions` (work center to setup function) | none |
 | `horizon` | `days`, `hard`, `due_at`, `shortage`, `po_grace_hours`, `shift_crossing`, `batch_shift_crossing` | the `ErpPolicy` defaults |
+| `alerts` | `stock` (`low_cover_days`, `high_cover_days`, `long_check_days`, `touchy_spread`, `late_gain_share`, `more_stock_ratio`, `runs_short_share`, `end_stock_ratio`), `run_report` (`late_chance`, `risk_chance`, `choke_busy`, `next_busy`, `many_late_on_time`, `small_gain`), `forecast` (`late_chance`, `risk_chance`, `many_late_share`) | every limit unset; see "Report limits" |
 
 - `policy_ref(policy)` gives `{id, version, digest}`. The digest is SHA-256 of the canonical JSON.
 - `PRESETS`: `default` (today), `due_date_basic` (daily `edd`). `optimized_drum` is opt-in and about
@@ -44,6 +45,25 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 - `resolve(name_or_policy)` returns a policy or a named error.
 - `to_profile(policy, job, *, revising)` in `flow/compile.py` copies settings into the engine's
   `PlanningProfile`. It copies and converts units. It computes nothing else.
+- The digest of the default policy is frozen, because stored plans name it. A test pins it. A field
+  added later stays out of the document while it holds its default, as `alerts` does.
+
+## Report limits
+
+`alert_records(policy, *, stock=None, forecast=None)` returns the limits in force as the full
+records of `twinflow.alerts`, ready to pass to the reports.
+
+- A limit that the policy sets wins, one field at a time. An unset `stock` limit comes from the
+  project's record (`stock=`), or else from the engine. An unset `forecast` limit comes from the
+  project (`forecast=`, read with `twinflow.process.forecast_limits`). An unset `run_report` limit
+  comes from the engine, because no project file holds those.
+- A policy that sets a `forecast` limit needs the project's numbers, or it is refused by name.
+- The limits are checked after they are put together. A policy `late_chance` under the project's
+  `risk_chance` is refused, and the message gives both numbers and where each came from.
+- A caller must store the returned records with the report (`dataclasses.asdict`). `policy_ref`
+  alone does not prove which numbers were in force, because unset limits come from elsewhere.
+- `run_report.many_late_on_time`: "many late" when the share of orders on time is under this.
+- `forecast.many_late_share`: "many late" when more than this share of the jobs is likely late.
 
 ## Engine options that the policy sets
 

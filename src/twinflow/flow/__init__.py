@@ -14,6 +14,7 @@ from twinflow.flow.answers import (
     StepRef,
     SwappedVendor,
 )
+from twinflow.flow.compile import AlertRecords, alert_records
 from twinflow.flow.explain import Explanation, explain_late, why_this_order
 from twinflow.flow.plan import plan
 from twinflow.flow.policy import (
@@ -40,6 +41,7 @@ from twinflow.flow.scenarios import Scenario, ScenarioResult, WhatIfAnswer, what
 
 __all__ = [
     "PRESETS",
+    "AlertRecords",
     "Decision",
     "Event",
     "Evidence",
@@ -63,6 +65,7 @@ __all__ = [
     "StepRef",
     "SwappedVendor",
     "WhatIfAnswer",
+    "alert_records",
     "decide",
     "explain_late",
     "plan",

@@ -77,6 +77,13 @@ def test_a_change_that_cannot_alter_a_what_if_plan_is_named() -> None:
     assert result.same_as_base
 
 
+def test_a_report_limit_is_a_setting_but_does_not_alter_a_plan() -> None:
+    change = Scenario(name="low stock", changes={"alerts.stock": {"low_cover_days": 5}})
+    (result,) = what_if(three_orders(), _policy(), [change]).scenarios
+    assert result.same_as_base
+    assert result.plan.source.policy != policy_ref(resolve(_policy()))
+
+
 @pytest.mark.parametrize(
     ("changes", "code"),
     [
