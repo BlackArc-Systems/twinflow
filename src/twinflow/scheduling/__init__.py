@@ -10,7 +10,7 @@ facade imports no algorithm module, so importing this package never needs the op
 """
 
 from twinflow.scheduling.baseline import BaselineSolver
-from twinflow.scheduling.drum import solve_with_drum
+from twinflow.scheduling.drum import DRUM_SHARE, solve_with_drum
 from twinflow.scheduling.explain import (
     JobLateness,
     JobLink,
@@ -18,6 +18,7 @@ from twinflow.scheduling.explain import (
     OperationFacts,
     OrderFacts,
     Wait,
+    WaitCause,
     late_facts,
     late_jobs,
     order_facts,
@@ -108,6 +109,7 @@ from twinflow.scheduling.validator import parse_request, validate
 from twinflow.scheduling.verifier import verify
 
 __all__ = [
+    "DRUM_SHARE",
     "SCHEMA_VERSION",
     "SENSE",
     "AbsDiffTerm",
@@ -176,6 +178,7 @@ __all__ = [
     "UnknownSolverError",
     "VerificationResult",
     "Wait",
+    "WaitCause",
     "WeightClass",
     "WeightedSum",
     "WeightedTerm",

@@ -5,13 +5,15 @@ from __future__ import annotations
 import pytest
 
 import twinflow.scheduling as facade
-from twinflow.scheduling import explain, model, registry, stability
+from twinflow.scheduling import drum, explain, model, registry, stability
 from twinflow.scheduling.learning import ktable
 
 EXPORTS = {
+    drum: ("DRUM_SHARE", "solve_with_drum"),
     stability: ("churn_percent",),
     explain: (
         "JobLateness", "JobLink", "LateFacts", "OperationFacts", "OrderFacts", "Wait",
+        "WaitCause",
         "late_facts", "late_jobs", "order_facts",
     ),
     model: ("Id", "LoadWeights", "MenuAxes", "MethodParams", "Pipeline", "WeightClass"),
