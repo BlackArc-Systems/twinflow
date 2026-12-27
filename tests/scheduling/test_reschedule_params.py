@@ -121,3 +121,18 @@ def test_an_invalid_param_is_refused_by_name(
     assert result.schedule.status == "UNKNOWN"
     assert [issue.code for issue in result.issues] == [code]
     assert named in result.issues[0].message
+
+
+@pytest.mark.parametrize("name", ["reschedule", "rush_insert"])
+def test_reactive_solvers_refuse_a_campaign_limit_by_name(name: str) -> None:
+    # An insertion or the improver can join two campaigns, so the limit is never run as if absent.
+    problem = {
+        "id": "campaign",
+        "max_family_campaign": 1,
+        "jobs": RUSH_JOBS,
+        "machines": [machine("M1")],
+        "work_centers": [{"id": "WC"}],
+    }
+    result = solve(request_from(problem), solver=registry.get(name))
+    assert [issue.code for issue in result.issues] == ["unsupported_feature"]
+    assert "family_campaign" in result.issues[0].message

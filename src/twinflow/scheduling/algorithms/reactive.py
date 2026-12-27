@@ -1,8 +1,9 @@
 """Reactive repair: rush insertion with relaxation, and reschedule from state (COMP-020,
 REQ-112..REQ-114, D-081; Pinedo Sec 18.1 p.482, Sec 16.5 p.448-449, p.549-550).
 
-Registers `rush_insert` and `reschedule` (family `reactive`, every `Feature`: every plan
-goes through the decoder).
+Registers `rush_insert` and `reschedule` (family `reactive`, every `Feature` but the family
+campaign limit, which an insertion or the improver can undo: every plan goes through the
+decoder).
 
 **rush_insert** (SDD "Rush insertion and relaxation"). Needs `context.previous_plan`, else
 UNKNOWN `previous_plan_required`. The base: in-progress ops open their status machine; every
@@ -112,7 +113,7 @@ from twinflow.scheduling.model import (
 )
 from twinflow.scheduling.objectives import effective_spec
 from twinflow.scheduling.registry import SolverSpec
-from twinflow.scheduling.seam import Feature, ParamValue, SolveContext
+from twinflow.scheduling.seam import WITHOUT_CAMPAIGN, Feature, ParamValue, SolveContext
 
 RUSH_INSERT = "rush_insert"
 RESCHEDULE = "reschedule"
@@ -643,7 +644,7 @@ class RushInsertSolver:
 
     @property
     def capabilities(self) -> frozenset[Feature]:
-        return frozenset(Feature)
+        return WITHOUT_CAMPAIGN
 
     def solve(
         self,
@@ -823,7 +824,7 @@ class RescheduleSolver:
 
     @property
     def capabilities(self) -> frozenset[Feature]:
-        return frozenset(Feature)
+        return WITHOUT_CAMPAIGN
 
     def solve(
         self,
@@ -897,14 +898,14 @@ SOLVERS = (
         family="reactive",
         factory=RushInsertSolver,
         deterministic=True,
-        capabilities=frozenset(Feature),
+        capabilities=WITHOUT_CAMPAIGN,
     ),
     SolverSpec(
         name=RESCHEDULE,
         family="reactive",
         factory=RescheduleSolver,
         deterministic=True,
-        capabilities=frozenset(Feature),
+        capabilities=WITHOUT_CAMPAIGN,
     ),
 )
 """Registry entries (D-069)."""
