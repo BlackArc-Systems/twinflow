@@ -29,7 +29,7 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 |---|---|---|
 | `objective` | `goal` (an `ObjectiveSpec`), `load_weights`, `menu_axes`, `tier_weights` {1, 2, 4}, `customer_tiers` (customer class to tier), `default_tier`, `stock_tier`, `rush_tier`, `expedite_tier`, `robustness_load_targets` | the `SchedulingProfile` and `ErpPolicy` defaults |
 | `reschedule` | `on_machine_down`, `on_rush`, `on_scrap`, `on_late_outside`, `on_periodic` (each `replan`, `insert` for rush only, or `ignore`), `min_down_minutes`, `min_scrap_percent`, `min_outside_late_hours`, `every_hours`, `frozen_hours`, `frozen_tolerance_minutes`, `churn_weight`, `max_churn_percent`, `over_limit` (`flag` or `keep_previous`), `max_degradation`, `warm_rule`, `improver` | no frozen window, no limits |
-| `solvers` | `daily`, `drum`, `what_if`, `reschedule` (each a tuple of pipelines), `budget_seconds` per job (the drum step takes its share of `daily`), `workers`, `params` by solver name, `tie_break`, `learning` (`off` or `table`) | `daily` and `what_if` = (`baseline`,), no drum |
+| `solvers` | `daily`, `drum`, `what_if`, `reschedule` (each a tuple of pipelines), `budget_seconds` per job (the drum step takes its share), `workers`, `params` by solver name, `tie_break`, `learning` (`off` or `table`) | `daily` and `what_if` = (`baseline`,), no drum |
 | `constraints` | `overtime`, `alternate_machines`, `alternate_penalty_minutes`, `max_family_campaign`, `outside_vendor_swap` (`never` or `when_faster`), `drum_center` | overtime and alternates on, no campaign limit, no swap |
 | `setups` | `family_param` (the setup parameter that names a step's family), `functions` (work center to setup function) | none |
 | `horizon` | `days`, `hard`, `due_at`, `shortage`, `po_grace_hours`, `shift_crossing`, `batch_shift_crossing` | the `ErpPolicy` defaults |
@@ -67,11 +67,15 @@ form while it holds its default.
 All in `twinflow.flow`, each taking `policy` as a preset name or a full policy:
 
 - `plan(snapshot, policy, ...)`
+- `plan` and `what_if` plan the drum first when `constraints.drum_center` is set: `solvers.drum` for
+  the drum, then `solvers.daily` or `solvers.what_if` for the rest. Replans and rush inserts do not
+  use the drum step, because planning the drum again from zero would move more released work.
 - `plan`, `react` and `what_if` take `overrides`, a planner's own orders such as an expedite. They
   go to the engine unchanged. `react` uses them only when the events call for a new plan.
 - `react(snapshot, previous_plan, events, policy, ...)`: `decide(events, policy)` picks the action
   and gives a reason; `react` carries it out. The snapshot already holds the new facts, a rush
   order included. The answer names the steps that left the frozen window (`released_from_frozen`).
+- A plan lists every outside step that went to a faster vendor (`vendor_swaps`), with the reason.
 - `what_if(snapshot, policy, scenarios)`: a scenario is a named alternate policy. The answer
   compares each one with the base plan.
 - `explain_late(answer, order, policy)` and `why_this_order(answer, first, second, policy)`. They
