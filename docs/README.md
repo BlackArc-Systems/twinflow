@@ -73,6 +73,7 @@ shows a machining cell.
 | [modules.md](modules.md) | The module surface: objectives, costs, optimizers, models, and how to add your own |
 | [adapters.md](adapters.md) | Integration surfaces: ERP/MES connectors, demand, forecasting, plan-vs-actual |
 | [api.md](api.md) | The local REST API, endpoints and job polling |
+| [schedule-service.md](schedule-service.md) | Dispatch lists and finite capacity plans from plain ERP rows, from Python |
 | [architecture.md](architecture.md) | The five-layer design, for developers |
 
 ## The shape of the system
