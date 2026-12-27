@@ -85,6 +85,9 @@ def test_every_answer_names_an_order_due_after_the_calendars_end(
         (FAR, True, 8),
         ("2026-11-30", False, 15),
         ("2026-11-30", True, 57),
+        # The last days inside the limit: 729.5 and 365.5 days
+        ("2028-10-03", False, 183),
+        ("2027-10-05", True, 366),
     ],
 )
 def test_the_issue_says_which_horizon_reaches_the_due_date(
@@ -97,6 +100,26 @@ def test_the_issue_says_which_horizon_reaches_the_due_date(
     # It is the lowest number that does
     assert _named(_ask(question, due, _policy(days, hard=hard))) == []
     assert _named(_ask(question, due, _policy(days - 1, hard=hard))) == [("WO-1", "soft")]
+
+
+@pytest.mark.parametrize("question", QUESTIONS)
+@pytest.mark.parametrize(
+    ("due", "hard", "limit"),
+    [
+        # One day later than the last days inside: no horizon.days reaches them
+        ("2028-10-04", False, 730),
+        ("2036-01-09", False, 730),
+        ("2027-10-06", True, 366),  # the highest horizon.days
+    ],
+)
+def test_past_the_limit_the_issue_names_the_limit_and_no_setting(
+    question: str, due: str, hard: bool, limit: int
+) -> None:
+    answer = _ask(question, due, _policy(hard=hard))
+    assert _named(answer) == [("WO-1", "soft")]
+    (message,) = [issue.message for issue in answer.issues if issue.code == CODE]
+    assert f"{limit} day limit" in message
+    assert "horizon" not in message
 
 
 @pytest.mark.parametrize("due", [FAR, "2036-01-09"])

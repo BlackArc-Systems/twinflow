@@ -36,7 +36,6 @@ class FlowStep:
     done_share: float = 0.0  # finished share, 0 to 1
     vendor_seconds: float = 0.0  # clock time
     calendar: Intervals = None  # None: always open
-    wait_seconds: float = 0.0  # clock time from the end of the step
     predecessors: tuple[str, ...] | None = None  # None: the step before it; (): none
 
 
@@ -104,7 +103,7 @@ def readiness_report(steps, actuals, finished) -> Readiness: ...
 
 - **Spare time.** Walk back from the due date through the steps left, each in its own calendar, a vendor step in clock time. The spare time is the working time from now to that start, in the calendar of the first open plant step of the path that rules (see Routes). If the walk reaches now, the time that did not fit is negative spare time. Used = 1 - spare / buffer. With one calendar and no vendor this is the formula of the SDD.
 - **Routes.** Every path is walked back. The one that needs the earliest start (on the clock) gives the spare time, the calendar of `seconds_to_due`, and the release date. If several paths do not fit, the largest shortfall counts. The buffer is the work time of the whole route. With named predecessors the steps may be listed in any order. A straight route gives the same numbers named or not.
-- **Waits.** `wait_seconds` runs on the clock from the end of its step. It adds no work time and no buffer. A half done step still has its whole wait; a finished step holds nothing back.
+- **Waits.** `wait_seconds` of a route step runs on the clock from the end of its step. It adds no work time and no buffer. A half done step still has its whole wait; a finished step holds nothing back. How the wait becomes `FlowStep`s is up to the builder; it is never a `next_center`.
 - **Cancelled steps** add no work, wait, vendor time or buffer, and are not finished work in the threat level. The step after one follows what came before it.
 - **Edges.** Allow for float noise at 1/3 and 2/3. At the due second the job is not past due yet.
 - **The buffer keeps its size.** It is `work_time` x ratio, or the fixed hours. Only `used` reads the work left.
@@ -146,7 +145,7 @@ One reason per row: on hold, then material that is not there by the release date
 - `release`: under `buffer_gate`, `hold` with a blank `release_by` and reason `due_after_calendar`. Only `material_short` blocks.
 - `buffer_status` keeps the row. The due date counts as the end of the calendars.
 - `plan` under `buffer_gate` plans it without the gate. A backward plan still refuses it.
-- `release`, `buffer_status`, `dispatch_list` and a gated `plan` name it with a soft `due_after_calendar`. The message gives the lowest `horizon.days` that reaches the due date. Past the calendar limit no setting does, so it gives no number.
+- `release`, `buffer_status`, `dispatch_list` and a gated `plan` name it with a soft `due_after_calendar`. The message gives the lowest `horizon.days` that reaches the due date. Calendars stop at 730 days (366 with `horizon.hard`). Past that the message says `730 day limit` (or `366 day limit`) and names no setting.
 
 | Issue | When |
 |---|---|

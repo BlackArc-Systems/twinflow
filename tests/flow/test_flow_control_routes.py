@@ -130,44 +130,6 @@ def _replace(flow_step: Any, **changes: Any) -> Any:
     return import_module("dataclasses").replace(flow_step, **changes)
 
 
-# --- waits in the engine -------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("calendar", "used"),
-    [
-        # Step 20 starts at 38 h, so step 10 ends by 14 h and starts at 11 h: 3 open hours of 5
-        (DAY_SHIFTS, 0.4),
-        (None, 1 - 11 / 5),
-    ],
-)
-def test_cooling_runs_on_the_clock_and_adds_no_buffer(calendar: Any, used: float) -> None:
-    steps = (
-        _step("10", 3, wait_seconds=24 * H, calendar=calendar),
-        _step("20", 2, "10", calendar=calendar),
-    )
-    status = _status(40, *steps)
-    assert (status.buffer_seconds / H, status.used) == pytest.approx((5, used))
-
-
-def test_a_half_done_step_still_has_its_whole_wait() -> None:
-    # 40 - 2 - 24 - 4 / 2 = 12 h to spare of 6 h
-    steps = _step("10", 4, done_share=0.5, wait_seconds=24 * H), _step("20", 2, "10")
-    assert _status(40, *steps).used == pytest.approx(-1)
-
-
-def test_a_finished_step_holds_nothing_back() -> None:
-    # As in the plan, its wait is over: 12 - 2 = 10 h to spare of 6 h
-    steps = _step("10", 4, done_share=1.0, wait_seconds=24 * H), _step("20", 2, "10")
-    assert _status(12, *steps).used == pytest.approx(1 - 10 / 6)
-
-
-def test_a_wait_belongs_to_its_own_branch() -> None:
-    # Step 10: 2 + 10 + 2 = 14 h. Step 20: 6 + 2 = 8 h. 20 - 14 = 6 h to spare of 10 h
-    steps = _step("10", 2, wait_seconds=10 * H), _step("20", 6), _step("30", 2, "10", "20")
-    assert _status(20, *steps).used == pytest.approx(0.4)
-
-
 # --- the same rules on a snapshot ----------------------------------------------------------------
 
 
@@ -268,10 +230,51 @@ def test_cooling_moves_the_release_date_by_the_clock() -> None:
     assert release_by == "2026-10-05T14:00:00+00:00"
 
 
+def test_cooling_counts_nights_and_closed_hours() -> None:
+    # Always open: 60 - (4 + 24 + 4) - 8 = 20 h from now
+    assert _release_date(*_cooled()) == "2026-10-06T08:00:00+00:00"
+
+
 def test_buffer_status_with_cooling() -> None:
     # Monday 12-16 is to spare: 4 h of a 2 h buffer. 4 + 8 + 8 open hours to the due date
     row = _buffer_row("2026-10-07", *_cooled(), calendar=daily_hours(8, 16), buffer_ratio=0.25)
     assert row == ("green", "-1.000", "2.000", "20.000")
+
+
+@pytest.mark.parametrize(
+    ("due", "progress", "expected"),
+    [
+        # Half done, the whole wait is still to come: 60 - (2 + 24 + 2) = 32 h to spare of 6 h
+        (
+            "2026-10-07",
+            {"status": "in_process", "qty_complete": 0.5, "qty_remaining": 0.5},
+            ("green", "-4.333", "6.000", "60.000"),
+        ),
+        # Finished, as in the plan it holds nothing back: 12 - 2 = 10 h to spare of 6 h
+        (
+            "2026-10-05",
+            {"status": "complete", "qty_complete": 1.0, "qty_remaining": 0.0},
+            ("green", "-0.667", "6.000", "12.000"),
+        ),
+    ],
+)
+def test_the_wait_is_whole_until_its_step_is_finished(
+    due: str, progress: Data, expected: tuple[str, ...]
+) -> None:
+    route = step("10", 4, "CUT", wait_seconds=24 * H, **progress), step("20", 2, "PACK")
+    assert _buffer_row(due, *route) == expected
+
+
+def test_a_wait_belongs_to_its_own_branch() -> None:
+    # Step 10: 2 + 10 + 2 = 14 h. Step 20: 6 + 2 = 8 h. 36 - 14 = 22 h to spare of 10 h
+    route = _branches(2, 6, 2, wait_seconds=10 * H)
+    assert _buffer_row("2026-10-06", *route) == ("green", "-1.200", "10.000", "36.000")
+
+
+def test_the_wait_is_not_the_next_center() -> None:
+    shop = snapshot(order("WO-1", "2026-10-07", *_cooled()), machines=MACHINES)
+    (row,) = _ask("dispatch_list", shop, "CUT", _policy()).rows
+    assert (row.step, row.next_center) == ("10", "PACK")
 
 
 def _one_cancelled() -> tuple[Data, ...]:
