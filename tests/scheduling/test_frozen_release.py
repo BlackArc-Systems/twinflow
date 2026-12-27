@@ -40,6 +40,7 @@ def _request(
     now: float = 0.0,
     j1: dict[str, Any] | None = None,
     j1_machines: tuple[str, ...] = ("M1", "M2"),
+    m1_available: float = 0.0,
     m1_hours: list[list[float]] | None = None,
     crew_hours: list[list[float]] | None = None,
     overrides: list[dict[str, Any]] | None = None,
@@ -53,6 +54,7 @@ def _request(
         {"id": m, "work_center_id": center} for m, center in centers.items()
     ]
     machines[0]["calendar_id"] = "M1-HOURS"
+    machines[0]["state"] = {"available_from": m1_available}
     return SolveRequest.model_validate(
         {
             "schema_version": "2.0",
@@ -97,12 +99,18 @@ CASES: dict[str, tuple[SolveRequest, set[str]]] = {
         {"J-1", "J-2"},
     ),
     "hours end before the window": (_request(m1_hours=[[0.0, 12.0]]), {"J-1", "J-2"}),
+    "machine is down past the window": (_request(m1_available=25.001), {"J-1", "J-2"}),
+    "machine comes back outside its hours": (
+        _request(m1_available=22.0, m1_hours=[[0.0, 21.0], [40.0, 1000.0]]),
+        {"J-1", "J-2"},
+    ),
     "every window is over": (_request(now=50.0), ALL),
     "the first two windows are over": (_request(now=30.0), ALL),
 }
 HOLDS: dict[str, SolveRequest] = {
     "nothing changed": _request(),
     "the window ends now": _request(now=25.0),
+    "machine is back just inside the window": _request(m1_available=25.0),
     "part of the window is worked": _request(m1_hours=[[0.0, 15.0], [24.0, 1000.0]]),
     "the step is already running": _request(
         now=30.0,
@@ -190,6 +198,8 @@ MOVED = (("J-1", "M2", 60.0), ("J-2", "M4", 80.0))
         "machine has no hours in the window",
         "crew has no hours in the window",
         "hours end before the window",
+        "machine is down past the window",
+        "machine comes back outside its hours",
     ],
 )
 def test_the_verifier_accepts_a_move_with_a_reason(name: str) -> None:
@@ -200,7 +210,14 @@ def test_the_verifier_accepts_a_move_after_the_window() -> None:
     assert _checked(CASES["every window is over"][0], *MOVED, ("K-1", "M1", 60.0)) == []
 
 
-@pytest.mark.parametrize("name", ["nothing changed", "part of the window is worked"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "nothing changed",
+        "machine is back just inside the window",
+        "part of the window is worked",
+    ],
+)
 def test_the_verifier_reports_a_move_without_a_reason(name: str) -> None:
     found = _checked(HOLDS[name], *MOVED, ("K-1", "M2", 20.0))
     assert found == [("frozen", "J-1"), ("frozen", "J-2")]

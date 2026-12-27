@@ -496,8 +496,9 @@ def _apply_frozen_zone(state: _State, request: SolveRequest) -> None:
     """Pin previous-plan ops that start before `until` to their machine, start +- tolerance.
 
     Only pending ops: a done op is skipped, and the status of an op in progress already fixes
-    it at `now`. A lock wins over the zone and releases its own op only. An op whose place
-    is gone (`_place_is_gone`) is released with every frozen op after it in the route,
+    it at `now`. A lock wins over the zone and releases its own op only: frozen ops after it
+    stay pinned, so a lock to a much later start can leave no plan. An op whose place is gone
+    (`_place_is_gone`) is released with every frozen op after it in the route,
     directly or further back.
     """
     zone = request.profile.frozen_zone
@@ -539,14 +540,15 @@ def _place_is_gone(
     """True when the op cannot go back to its previous machine and start.
 
     The machine is no option of the op any more (a hard override removed it, or the problem
-    did), the start window is over at `now`, or the machine and the op's crew share no
-    working time in the window.
+    did), or no working time the machine and the op's crew share is left in the start window:
+    it is over at `now`, the machine is available only later, or their calendars are closed.
     """
     op_id, machine_id = assignment.operation_id, assignment.machine_id
     op = _operation(state, op_id)
     if machine_id not in {o.machine_id for o in op.options}:
         return True
-    earliest = max(now, assignment.start - tolerance)
+    available = hours.available_from.get(machine_id, now)
+    earliest = max(now, available, assignment.start - tolerance)
     opening = next_working(hours.shared(machine_id, op), earliest)
     return opening is None or opening > assignment.start + tolerance + TIME_SLACK
 
@@ -558,6 +560,7 @@ class _Hours:
     calendars: dict[str | None, Intervals]
     machine_calendar: dict[str, str | None]
     pool_calendar: dict[str, str | None]
+    available_from: dict[str, float]
     known: dict[tuple[str | None, ...], Intervals] = field(default_factory=dict)
 
     @classmethod
@@ -566,6 +569,7 @@ class _Hours:
             calendars={c.id: c.intervals for c in problem.calendars},
             machine_calendar={m.id: m.calendar_id for m in problem.machines},
             pool_calendar={p.id: p.calendar_id for p in problem.operator_pools},
+            available_from={m.id: m.state.available_from for m in problem.machines},
         )
 
     def shared(self, machine_id: str, op: Operation) -> Intervals:

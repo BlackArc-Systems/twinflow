@@ -805,14 +805,15 @@ def _overridden(
 
 
 def _place_lost(index: _Index, previous: PreviousAssignment, tolerance: float) -> bool:
-    """The old machine is no option, or no working instant of the start window is left."""
+    """The old machine is no option, or it has no working instant left in the start window."""
     if (previous.operation_id, previous.machine_id) not in index.option:
         return True
-    first = max(index.compiled.problem.now, previous.start - tolerance)
-    last = previous.start + tolerance + TOLERANCE
-    calendar = index.effective_calendar(
-        index.machine[previous.machine_id], index.operation[previous.operation_id]
+    machine = index.machine[previous.machine_id]
+    first = max(
+        index.compiled.problem.now, machine.state.available_from, previous.start - tolerance
     )
+    last = previous.start + tolerance + TOLERANCE
+    calendar = index.effective_calendar(machine, index.operation[previous.operation_id])
     opening = calendar_math.next_working(calendar, first)
     return opening is None or opening > last
 
