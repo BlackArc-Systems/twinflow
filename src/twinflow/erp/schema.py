@@ -26,6 +26,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
+    field_validator,
     model_validator,
 )
 
@@ -36,6 +37,7 @@ ERP_SCHEMA_VERSION = "twinflow.erp/1"
 MAX_RECORDS = 100_000
 MAX_LINEAGE_KEY_PARTS = 8
 MAX_OUTSIDE_ALTERNATES = 100
+MAX_PREDECESSORS = 50
 MINUTES_PER_DAY = 1440
 
 Severity = Literal["hard", "soft"]
@@ -180,6 +182,9 @@ class RoutingOperation(_Contract):
 
     `outside_alternates` lists other vendors that can do an outside step. It is left out of
     every dump while empty, so a snapshot stored before the field existed keeps its digest.
+    `wait_seconds` (time after the step, such as cooling) and `predecessors` (the steps this one
+    follows) are left out at their defaults too. `predecessors` None is the step before this one
+    by sequence; an empty tuple is no predecessor, and it stays in the dump.
     """
 
     op_id: Id
@@ -189,6 +194,10 @@ class RoutingOperation(_Contract):
     setup_params: Attributes
     queue_seconds: NonNegFloat
     move_seconds: NonNegFloat
+    wait_seconds: NonNegFloat = Field(default=0.0, exclude_if=lambda value: value == 0)
+    predecessors: tuple[Id, ...] | None = Field(
+        default=None, max_length=MAX_PREDECESSORS, exclude_if=lambda value: value is None
+    )
     outside: OutsideProcess | None = None
     outside_alternates: tuple[OutsideProcess, ...] = Field(
         default=(), max_length=MAX_OUTSIDE_ALTERNATES, exclude_if=lambda value: not value
@@ -196,6 +205,12 @@ class RoutingOperation(_Contract):
     crew: CrewNeed | None = None
     batch: BatchSpec | None = None
     lineage: Lineage
+
+    @field_validator("predecessors")
+    @classmethod
+    def _unique_predecessors(cls, value: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        _require_unique(value or (), "step in predecessors")
+        return value
 
     @model_validator(mode="after")
     def _option_or_outside(self) -> Self:

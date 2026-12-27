@@ -22,37 +22,40 @@ How far to expand (TF-005 review ruling A, DEV-12): the horizon is a planning wi
 calendars run on to the expansion cap, `expansion_days(policy) = min(4 x horizon_days, 730)`
 real days after `as_of`; with `hard_horizon` they stop at the horizon end. `expansion_end`
 and `expansion_seconds` are that one end, shared by every calendar, overtime and the
-builder's hold rule.
+builder's hold rule. `look_back_days` adds the open time of that many days before `as_of`, as
+negative seconds.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import heapq
+import math
 from collections.abc import Callable, Iterator, Sequence
 from typing import Protocol, TypeVar
 from zoneinfo import ZoneInfo
 
-from twinflow.erp.profile import ErpPolicy
+from twinflow.erp.profile import MAX_CALENDAR_DAYS, MAX_HORIZON_DAYS, ErpPolicy
 from twinflow.erp.schema import MINUTES_PER_DAY, Calendar, Overtime, OvertimeWindow, TimeWindow
 from twinflow.scheduling.model import Interval
 
 __all__ = [
     "OvertimePiece",
+    "calendar_limit_days",
     "expand",
     "expand_overtime",
     "expansion_days",
     "expansion_end",
     "expansion_seconds",
+    "horizon_days_for",
     "horizon_end",
     "horizon_seconds",
 ]
 
-MAX_EXPANSION_DAYS = 730
-"""Two years: the longest any calendar is expanded, whatever the horizon (ruling A)."""
-
 _SECONDS_PER_MINUTE = 60.0
 _ONE_DAY = dt.timedelta(days=1)
+WINDOWS = 4
+"""How many planning windows the calendars cover without a hard horizon."""
 
 
 class _MinuteWindow(Protocol):
@@ -86,7 +89,7 @@ def horizon_seconds(days: int) -> float:
 
 def expansion_days(policy: ErpPolicy) -> int:
     """Days the calendars cover past `as_of` without a hard horizon: 4 windows, at most 730."""
-    return min(4 * policy.horizon_days, MAX_EXPANSION_DAYS)
+    return min(WINDOWS * policy.horizon_days, MAX_CALENDAR_DAYS)
 
 
 def expansion_seconds(policy: ErpPolicy) -> float:
@@ -95,15 +98,32 @@ def expansion_seconds(policy: ErpPolicy) -> float:
     return horizon_seconds(days)
 
 
+def calendar_limit_days(policy: ErpPolicy) -> int:
+    """The most days the calendars can cover, whatever `horizon_days` says."""
+    return MAX_HORIZON_DAYS if policy.hard_horizon else MAX_CALENDAR_DAYS
+
+
+def horizon_days_for(seconds: float, policy: ErpPolicy) -> int | None:
+    """The smallest `horizon_days` whose calendars reach `seconds`; None when none does."""
+    days = math.ceil(seconds / _ONE_DAY.total_seconds())
+    if days > calendar_limit_days(policy):
+        return None
+    return days if policy.hard_horizon else math.ceil(days / WINDOWS)
+
+
 def expansion_end(as_of: dt.datetime, policy: ErpPolicy) -> dt.datetime:
     """The instant every built calendar stops (UTC, so a DST change never stretches it)."""
     return as_of.astimezone(dt.UTC) + dt.timedelta(seconds=expansion_seconds(policy))
 
 
 def expand(
-    calendar: Calendar, tz: ZoneInfo, as_of: dt.datetime, horizon_end: dt.datetime
+    calendar: Calendar,
+    tz: ZoneInfo,
+    as_of: dt.datetime,
+    horizon_end: dt.datetime,
+    look_back_days: int = 0,
 ) -> tuple[Interval, ...]:
-    """Return the calendar's working time as sorted, merged seconds in `[0, horizon]`.
+    """Return the calendar's working time as sorted, merged seconds in `[-look back, horizon]`.
 
     `as_of` and `horizon_end` are aware instants in any zone; the result is real elapsed
     seconds from `as_of`, clipped at `horizon = horizon_end - as_of`, ready for a TF-002
@@ -118,14 +138,20 @@ def expand(
     origin = as_of.timestamp()
     pieces = [
         (start - origin, end - origin)
-        for day, window in _dated_windows(as_of, horizon_end, tz, windows_on)
+        for day, window in _dated_windows(as_of, horizon_end, tz, windows_on, look_back_days)
         for start, end in _window_epochs(tz, day, window)
     ]
-    return _clip_and_merge(pieces, horizon_end.timestamp() - origin)
+    return _clip_and_merge(
+        pieces, horizon_seconds(-look_back_days), horizon_end.timestamp() - origin
+    )
 
 
 def expand_overtime(
-    overtime: Overtime, tz: ZoneInfo, as_of: dt.datetime, horizon_end: dt.datetime
+    overtime: Overtime,
+    tz: ZoneInfo,
+    as_of: dt.datetime,
+    horizon_end: dt.datetime,
+    look_back_days: int = 0,
 ) -> tuple[OvertimePiece, ...]:
     """Return overtime as sorted, disjoint `(start, end, cost_multiplier)` seconds (COMP-126).
 
@@ -142,10 +168,12 @@ def expand_overtime(
     origin = as_of.timestamp()
     pieces = [
         (start - origin, end - origin, window.cost_multiplier)
-        for day, window in _dated_windows(as_of, horizon_end, tz, windows_on)
+        for day, window in _dated_windows(as_of, horizon_end, tz, windows_on, look_back_days)
         for start, end in _window_epochs(tz, day, window)
     ]
-    return _clip_and_merge_priced(pieces, horizon_end.timestamp() - origin)
+    return _clip_and_merge_priced(
+        pieces, horizon_seconds(-look_back_days), horizon_end.timestamp() - origin
+    )
 
 
 def _dated_windows(
@@ -153,9 +181,10 @@ def _dated_windows(
     horizon_end: dt.datetime,
     tz: ZoneInfo,
     windows_on: Callable[[dt.date], Sequence[W]],
+    look_back_days: int,
 ) -> Iterator[tuple[dt.date, W]]:
-    """Yield `(local date, window)` from the day before `as_of` to `horizon_end`'s date."""
-    day = as_of.astimezone(tz).date() - _ONE_DAY
+    """Yield `(local date, window)` from the day before the first day to `horizon_end`'s date."""
+    day = as_of.astimezone(tz).date() - dt.timedelta(days=look_back_days + 1)
     last = horizon_end.astimezone(tz).date()
     while day <= last:
         for window in windows_on(day):
@@ -221,11 +250,11 @@ def _naive_epoch(midnight: dt.datetime, minute: int) -> float:
     return naive.replace(tzinfo=dt.UTC).timestamp()
 
 
-def _clip_and_merge(pieces: list[Interval], horizon: float) -> tuple[Interval, ...]:
-    """Clip pieces to `[0, horizon]`, drop empty ones, sort, merge overlapping or touching."""
+def _clip_and_merge(pieces: list[Interval], first: float, horizon: float) -> tuple[Interval, ...]:
+    """Clip pieces to `[first, horizon]`, drop empty ones, sort, merge overlapping or touching."""
     merged: list[Interval] = []
     for start, end in sorted(pieces):
-        lo, hi = max(start, 0.0), min(end, horizon)
+        lo, hi = max(start, first), min(end, horizon)
         if lo >= hi:
             continue
         if merged and lo <= merged[-1][1]:
@@ -236,15 +265,15 @@ def _clip_and_merge(pieces: list[Interval], horizon: float) -> tuple[Interval, .
 
 
 def _clip_and_merge_priced(
-    pieces: list[OvertimePiece], horizon: float
+    pieces: list[OvertimePiece], first: float, horizon: float
 ) -> tuple[OvertimePiece, ...]:
-    """Clip to `[0, horizon]`, sort, make disjoint, merge touching pieces of equal price.
+    """Clip to `[first, horizon]`, sort, make disjoint, merge touching pieces of equal price.
 
     Where offered windows overlap, the overlap takes the highest multiplier on offer, so
     the result stays disjoint (TF-002 `Calendar.overtime`) and is never underpriced.
     """
     merged: list[OvertimePiece] = []
-    for lo, hi, multiplier in _highest_priced_segments(pieces, horizon):
+    for lo, hi, multiplier in _highest_priced_segments(pieces, first, horizon):
         if merged and lo == merged[-1][1] and merged[-1][2] == multiplier:
             merged[-1] = (merged[-1][0], hi, multiplier)
         else:
@@ -253,16 +282,16 @@ def _clip_and_merge_priced(
 
 
 def _highest_priced_segments(
-    pieces: list[OvertimePiece], horizon: float
+    pieces: list[OvertimePiece], first: float, horizon: float
 ) -> Iterator[OvertimePiece]:
     """Elementary segments between piece boundaries, each at its highest covering price.
 
     A sweep over the boundaries with a max-heap of the open pieces: O(n log n).
     """
     clipped = sorted(
-        (max(start, 0.0), min(end, horizon), multiplier)
+        (max(start, first), min(end, horizon), multiplier)
         for start, end, multiplier in pieces
-        if max(start, 0.0) < min(end, horizon)
+        if max(start, first) < min(end, horizon)
     )
     bounds = sorted({point for start, end, _ in clipped for point in (start, end)})
     open_pieces: list[tuple[float, float]] = []  # (-multiplier, end)

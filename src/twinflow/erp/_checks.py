@@ -48,6 +48,12 @@ RULES: dict[str, tuple[Severity, str]] = {
         "hard",
         "batch capacity differs from the first batch capacity on this work center",
     ),
+    "unknown_predecessor": ("hard", "predecessor is not a step of the same route"),
+    "predecessor_cycle": ("hard", "the steps of the route wait for each other in a cycle"),
+    "no_release_date": (
+        "hard",
+        "open order has no release date, and the policy orders work by it",
+    ),
     "unknown_customer": ("soft", "customer id is not in the snapshot"),
     "unknown_vendor": ("soft", "vendor id is not in the snapshot"),
     "unknown_priority_class": ("soft", "priority class is not in the profile class map"),

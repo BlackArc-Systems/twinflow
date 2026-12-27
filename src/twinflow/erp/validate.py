@@ -41,10 +41,11 @@ from twinflow.erp._checks import (
     reference_issues,
 )
 from twinflow.erp._dates import order_due_day, order_promised_day
+from twinflow.erp._routes import route_issues
 from twinflow.erp.calendars import expand, horizon_end
 from twinflow.erp.digest import snapshot_digest
 from twinflow.erp.issues import ErpIssue
-from twinflow.erp.profile import PlanningProfile
+from twinflow.erp.profile import ErpPolicy, PlanningProfile
 from twinflow.erp.schema import (
     ErpSnapshot,
     Lineage,
@@ -91,6 +92,8 @@ def validate_snapshot(snapshot: ErpSnapshot, profile: PlanningProfile) -> Valida
         *_duplicate_key_issues(snapshot),
         *reference_issues(snapshot, index),
         *_order_issues(snapshot, index, today),
+        *_route_issues(snapshot),
+        *_release_issues(snapshot, profile.erp),
         *_operation_issues(snapshot, index, profile.erp.use_alternates),
         *_batch_issues(snapshot),
         *_priority_class_issues(snapshot, profile),
@@ -189,6 +192,24 @@ def _due_issues(
         yield issue("no_due_date", path, order.lineage)
     elif due < today and order_promised_day(order, index.sales_lines) is None:
         yield issue("past_due_no_promise", path, order.lineage)
+
+
+def _route_issues(snapshot: ErpSnapshot) -> Iterator[ErpIssue]:
+    """The steps of each open order and each standard routing follow each other, not in a ring."""
+    for i, order in enumerate(snapshot.production_orders):
+        if order.status in OPEN_ORDER_STATUSES:
+            yield from route_issues(order.operations, f"$.production_orders[{i}]", order.lineage)
+    for k, routing in enumerate(snapshot.routings):
+        yield from route_issues(routing.operations, f"$.routings[{k}]", routing.lineage)
+
+
+def _release_issues(snapshot: ErpSnapshot, policy: ErpPolicy) -> Iterator[ErpIssue]:
+    """With `keep_past_release` every order with work left needs a release date."""
+    if not policy.keep_past_release:
+        return
+    for i, order in enumerate(snapshot.production_orders):
+        if order.release_date is None and any(is_open(order, op) for op in order.operations):
+            yield issue("no_release_date", f"$.production_orders[{i}]", order.lineage)
 
 
 # --- operations: quantities, options, batches --------------------------------------------------

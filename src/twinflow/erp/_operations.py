@@ -11,10 +11,9 @@ Shared by production-order jobs and rush jobs, so both follow one set of rules:
   two ERP options reach one machine the cheapest wins, so option order never matters. With
   `use_alternates = false` only the lowest-`preference` options count (all of them on a
   tie), plus the machine an in-process op already runs on;
-* precedence (step 5, D-123): `walk_route` links each in-plant op to the previous one with
-  `min_lag = move + queue + outside lead between`; outside lead before the first in-plant op
-  shifts the release, outside lead after the last shifts the due date. The caller picks the
-  vendor of each outside op first (`swap_vendors`);
+* precedence (step 5, D-123): `_routes.walk_route`. The caller picks the vendor of each outside
+  op first (`swap_vendors`);
+* whole seconds: with `whole_seconds` the fixed plus run time of an option is a whole number;
 * status (step 6): an in-process op runs on its machine (or an inferred free one, see
   `_jobs.running_machines`) for `qty_remaining * unit_seconds`, with no operator needs (its
   crew is already committed);
@@ -27,11 +26,13 @@ Shared by production-order jobs and rush jobs, so both follow one set of rules:
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 from twinflow.erp._checks import best_preference, machine_in_use
+from twinflow.erp._routes import RouteStep
 from twinflow.erp.profile import ErpPolicy, ShiftCrossing
 from twinflow.erp.schema import (
     ErpSnapshot,
@@ -41,6 +42,7 @@ from twinflow.erp.schema import (
     OutsideProcess,
     RoutingOperation,
 )
+from twinflow.scheduling import round_up_seconds
 from twinflow.scheduling.model import (
     Operation,
     OperationStatus,
@@ -50,8 +52,6 @@ from twinflow.scheduling.model import (
 )
 
 __all__ = [
-    "RouteStep",
-    "RouteWalk",
     "ShopIndex",
     "build_shop_index",
     "lot_fits_batch",
@@ -59,7 +59,6 @@ __all__ = [
     "preferred_machines",
     "processing_options",
     "swap_vendors",
-    "walk_route",
 ]
 
 
@@ -72,26 +71,6 @@ class ShopIndex:
     penalty: float
     setup_centers: frozenset[str]
     use_alternates: bool
-
-
-@dataclass(frozen=True)
-class RouteStep:
-    """One in-plant op with its own queue contribution and link to the previous one."""
-
-    op: RoutingOperation
-    queue: float
-    predecessor: str | None
-    lag: float
-
-
-@dataclass(frozen=True)
-class RouteWalk:
-    """In-plant steps in sequence order plus the outside lead before and after them."""
-
-    steps: tuple[RouteStep, ...]
-    release_lead: float
-    due_lead: float
-    trailing_outside: tuple[RoutingOperation, ...]
 
 
 def build_shop_index(snapshot: ErpSnapshot, policy: ErpPolicy) -> ShopIndex:
@@ -156,32 +135,6 @@ def _fastest_vendor(
     return best if best.lead_seconds < original.lead_seconds else original
 
 
-def walk_route(operations: Iterable[RoutingOperation]) -> RouteWalk:
-    """Link the live ops (done ones already removed) in `sequence` order (D-123)."""
-    steps: list[RouteStep] = []
-    trailing: list[RoutingOperation] = []
-    previous: RoutingOperation | None = None
-    lead = release_lead = 0.0
-    for op in sorted(operations, key=lambda o: (o.sequence, o.op_id)):
-        if op.outside is not None:
-            lead += op.outside.lead_seconds
-            trailing.append(op)
-            continue
-        if previous is None:
-            release_lead = lead
-            steps.append(RouteStep(op=op, queue=op.queue_seconds, predecessor=None, lag=0.0))
-        else:
-            lag = previous.move_seconds + op.queue_seconds + lead
-            steps.append(RouteStep(op=op, queue=0.0, predecessor=previous.op_id, lag=lag))
-        previous, lead, trailing = op, 0.0, []
-    return RouteWalk(
-        steps=tuple(steps),
-        release_lead=release_lead,
-        due_lead=lead,
-        trailing_outside=tuple(trailing),
-    )
-
-
 def make_operation(
     job_id: str,
     step: RouteStep,
@@ -196,18 +149,18 @@ def make_operation(
     """Assemble the TF-002 operation `job_id:op_id` for one route step."""
     op = step.op
     family = _setup_family(op, policy)
-    predecessors = (
-        ()
-        if step.predecessor is None
-        else (Precedence(operation_id=f"{job_id}:{step.predecessor}", min_lag=step.lag),)
-    )
+    if policy.whole_seconds:
+        options = tuple(_whole_option(option, quantity) for option in options)
     crossing = policy.shift_crossing_default if op.batch is None else policy.batch_shift_crossing
     return Operation(
         id=f"{job_id}:{op.op_id}",
         work_center_id=op.work_center_id,
         quantity=quantity,
         options=options,
-        predecessors=predecessors,
+        predecessors=tuple(
+            Precedence(operation_id=f"{job_id}:{link.op_id}", min_lag=link.lag)
+            for link in step.links
+        ),
         ready_time=ready_time,
         setup_params=dict(op.setup_params),
         setup_family=family,
@@ -216,6 +169,21 @@ def make_operation(
         shift_crossing=crossing,
         status=status,
     )
+
+
+def _whole_option(option: ProcessingOption, quantity: float) -> ProcessingOption:
+    """The option with `fixed + quantity * unit` rounded up to a whole second.
+
+    The rounding goes into the fixed time, so a split lot still takes its share of the run.
+    """
+    unit = option.unit_seconds
+    total = round_up_seconds(option.fixed_seconds + quantity * unit)
+    if quantity * unit > total:  # float dust over a whole number
+        unit = total / quantity
+        while quantity * unit > total:
+            unit = math.nextafter(unit, 0.0)
+    fixed = total - quantity * unit
+    return option.model_copy(update={"fixed_seconds": fixed, "unit_seconds": unit})
 
 
 def _operator_needs(

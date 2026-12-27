@@ -151,6 +151,8 @@ A standard routing step; at least one option unless it is an outside process.
 | `setup_params` | map of text to (number or text) | yes |
 | `queue_seconds` | number >= 0 | yes |
 | `move_seconds` | number >= 0 | yes |
+| `wait_seconds` | number >= 0 | no (default 0) |
+| `predecessors` | list of text (unique, up to 50) or null | no (default null) |
 | `outside` | `OutsideProcess` or null | no (default null) |
 | `outside_alternates` | list of `OutsideProcess` | no (default empty) |
 | `crew` | `CrewNeed` or null | no (default null) |
@@ -348,6 +350,8 @@ A routing step on a released order, with its progress on the floor.
 | `setup_params` | map of text to (number or text) | yes |
 | `queue_seconds` | number >= 0 | yes |
 | `move_seconds` | number >= 0 | yes |
+| `wait_seconds` | number >= 0 | no (default 0) |
+| `predecessors` | list of text (unique, up to 50) or null | no (default null) |
 | `outside` | `OutsideProcess` or null | no (default null) |
 | `outside_alternates` | list of `OutsideProcess` | no (default empty) |
 | `crew` | `CrewNeed` or null | no (default null) |
@@ -464,6 +468,8 @@ On-hand quantity of an item, optionally per site.
 - `ProductionOrder.operations` needs at least one operation, and each `op_id` in an order must be unique.
 - A `RoutingOperation` or `OrderOperation` needs at least one `options` entry unless it has `outside`. An outside operation uses no plant machine.
 - `outside_alternates` lists up to 100 other vendors that can do an outside step, each with its own `lead_seconds`. It is only valid with `outside`. The builder uses it when the profile sets `vendor_swap = "when_faster"`: the shortest lead wins, a tie keeps the original vendor, and the build result lists every swap in `vendor_swaps`. Work already at the vendor stays there.
+- `wait_seconds` is time after a step before the next one may start, such as cooling. In the plan it adds to the lag, like `move_seconds`. In a buffer, move time is work and a wait is not. The wait after the last step does not count.
+- `predecessors` names the steps (`op_id`) that must finish first. Null means the step before by `sequence`. An empty list means no step. Each named step gives its own wait and move time, and a finished or cancelled step no longer holds the next one. A vendor step is passed through with its lead time. A name that is not in the route stops the build with `unknown_predecessor`, a loop with `predecessor_cycle`. Known limit: vendor time beside a last plant step comes off the due date of the whole order, so such an order can show as late when it is not. Example: 4 h of work, then 24 h at a vendor beside 40 h of plant work, due in 60 h. It ends at 44 h, and the plan reports it 8 h late.
 - With `use_alternates = false` in the profile, the builder uses only the options with the lowest `preference`. If all their machines are inactive, the build stops with `no_active_option`. Work already running on an alternate machine stays there.
 - An `OperationOption` with `machine_id` null means any active machine of its work center. `preference` 0 is the primary option, 1 and up are alternates. The builder adds `alternate_penalty_seconds` from the profile when an alternate is used. An option may sit on another work center than its operation (a substitute center); the operation keeps its own center as the primary one, and a substitute machine takes its own center's setup function.
 - `OrderOperation` extends `RoutingOperation` with progress on the floor. `qty_remaining` must not exceed `qty_to_produce`.
@@ -552,6 +558,18 @@ The values are `"forbid"` (the operation must fit inside one working interval), 
 ## Material order (planning profile)
 
 `material_order` in the `[erp]` table says who gets scarce material first. `"due"` (the default) serves the earliest due date first, then the higher weight class. `"class"` serves the higher weight class first, then the earliest due date. The order id is the last tie-break in both.
+
+## Route time, release dates and rounding (planning profile)
+
+More keys of the `[erp]` table. Each default keeps the problem as it was before the key existed.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `id_order` | `"text"` | How the last tie for scarce material reads order ids. `"number"` puts `WO-9` before `WO-10`. |
+| `use_queue_time` | `true` | `false` leaves `queue_seconds` out of the plan. |
+| `keep_past_release` | `false` | `true` gives the `fifo` rule the true release dates, also past ones. No order starts earlier because of it. An open order without a `release_date` then stops the build with `no_release_date`. |
+| `look_back_days` | `0` | Up to 730 days of open time before `as_of`, to work out the start that an overdue order needed. |
+| `whole_seconds` | `false` | `true` rounds each duration up to a whole second. |
 
 ## Planning window (horizon rule)
 

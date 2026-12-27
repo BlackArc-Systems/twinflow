@@ -19,6 +19,7 @@ from typing import Any, Literal, TypeVar
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from twinflow.execution.policy import SimulationPolicy
+from twinflow.scheduling import IdOrder
 from twinflow.scheduling.model import Id, SchedulingProfile, SetupFunction, WeightClass
 
 ERP_TABLE = "erp"
@@ -28,6 +29,10 @@ SIMULATION_TABLE = "simulation"
 _DISCRIMINATOR = "kind"
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
+
+MAX_HORIZON_DAYS = 366
+MAX_CALENDAR_DAYS = 730
+"""Two years: the longest any calendar runs, on either side of `as_of`."""
 
 ShiftCrossing = Literal["forbid", "pause", "finish_unattended"]
 """TF-002 `Operation.shift_crossing` values the builder may emit."""
@@ -64,9 +69,16 @@ class ErpPolicy(_Frozen):
     `use_alternates = false` keeps new work on its most preferred machines; `vendor_swap =
     "when_faster"` sends outside work to the listed vendor with the shortest lead.
     `material_order` says who gets scarce material first: the earliest due date ("due") or the
-    higher weight class ("class"). All three are left out of every dump at their default
-    (`exclude_if`), so a profile signed before they existed keeps its digest. Give
-    any later field the same treatment.
+    higher weight class ("class"); `id_order` says how the last tie reads the order ids.
+
+    `use_queue_time = false` leaves the standard queue time of a step out. `keep_past_release`
+    gives each job its true release date (`Job.released_at`), which every open order must then
+    have. `look_back_days` gives the calendars open time before `as_of`. `whole_seconds` rounds
+    each duration up to a whole second.
+
+    Everything from `use_alternates` on is left out of every dump at its default (`exclude_if`),
+    so a profile signed before the field existed keeps its digest. Give any later field the
+    same treatment.
     """
 
     class_weights: dict[Id, WeightClass] = Field(default_factory=dict)
@@ -76,7 +88,7 @@ class ErpPolicy(_Frozen):
     alternate_penalty_seconds: float = Field(default=600, ge=0)
     shortage_policy: Literal["flag", "hold"] = "flag"
     due_at: Literal["end_of_day", "start_of_day"] = "end_of_day"
-    horizon_days: int = Field(default=56, ge=1, le=366)
+    horizon_days: int = Field(default=56, ge=1, le=MAX_HORIZON_DAYS)
     hard_horizon: StrictBool = False
     po_past_due_grace_seconds: float = Field(default=86_400, ge=0)
     setup_family_param: Id | None = None
@@ -87,6 +99,13 @@ class ErpPolicy(_Frozen):
     use_alternates: StrictBool = Field(default=True, exclude_if=lambda value: value is True)
     vendor_swap: VendorSwapRule = Field(default="never", exclude_if=lambda value: value == "never")
     material_order: MaterialOrder = Field(default="due", exclude_if=lambda value: value == "due")
+    id_order: IdOrder = Field(default="text", exclude_if=lambda value: value == "text")
+    use_queue_time: StrictBool = Field(default=True, exclude_if=lambda value: value is True)
+    keep_past_release: StrictBool = Field(default=False, exclude_if=lambda value: value is False)
+    look_back_days: int = Field(
+        default=0, ge=0, le=MAX_CALENDAR_DAYS, exclude_if=lambda value: value == 0
+    )
+    whole_seconds: StrictBool = Field(default=False, exclude_if=lambda value: value is False)
 
 
 class PlanningProfile(_Frozen):

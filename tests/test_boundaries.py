@@ -32,6 +32,7 @@ DELETED_MODULES: frozenset[str] = frozenset(
         "twinflow.application.linear_schedule",
         "twinflow.policy_files",
         "twinflow.scheduling.cpsat",
+        "twinflow.schedule_service",
     }
 )
 
@@ -819,43 +820,6 @@ def test_process_domain_adapter_reaches_process_only_lazily() -> None:
         for name in _imported_names(node, ["twinflow", "domain", "process"])
     ]
     assert not [n for n in top if n.startswith("twinflow.process")], top
-
-
-SCHEDULE_SERVICE = SRC / "schedule_service"
-# The schedule service is a pure function of its input that an ERP module imports directly: no
-# engine, surface, network, file or clock. `twinflow` itself is imported for the version only.
-_SCHEDULE_SERVICE_ALLOWED = ("pydantic", "twinflow.schedule_service")
-_SCHEDULE_SERVICE_BANNED = (*_EXECUTION_IO_PREFIXES, "os", "io", "sqlite3", "time", "random")
-_CLOCK_OR_FLOAT = re.compile(r"\.(?:now|utcnow|today)\(|(?<![\w.])float\(")
-
-
-def _schedule_service_allows(name: str) -> bool:
-    if name == "twinflow" or _under(name, _SCHEDULE_SERVICE_ALLOWED):
-        return True
-    top = name.split(".", 1)[0]
-    return top in sys.stdlib_module_names and not _under(name, _SCHEDULE_SERVICE_BANNED)
-
-
-def test_schedule_service_is_pure() -> None:
-    files = _existing_py(SCHEDULE_SERVICE)
-    assert files, "src/twinflow/schedule_service/ has no modules to scan"
-    imports = [
-        f"{p.relative_to(ROOT)}:{line} -> {name}"
-        for p in files
-        for line, name in _all_imports(p)
-        if not _schedule_service_allows(name)
-    ]
-    assert imports == [], imports
-    assert [o for p in files for o in _io_offenders(p)] == []
-    assert [p.name for p in files if _CLOCK_OR_FLOAT.search(p.read_text())] == []
-
-
-def test_schedule_service_rule_rejects_clocks_engines_and_surfaces() -> None:
-    """Guard the guard."""
-    for name in ("time", "random", "os", "pathlib", "httpx", "numpy", "twinflow.scheduling"):
-        assert not _schedule_service_allows(name), name
-    assert _schedule_service_allows("datetime.datetime")
-    assert _CLOCK_OR_FLOAT.search("datetime.now()") and _CLOCK_OR_FLOAT.search("float(x)")
 
 
 # --- Flow policy layer: settings and orchestration only (docs/flow-policy.md) -------------------
