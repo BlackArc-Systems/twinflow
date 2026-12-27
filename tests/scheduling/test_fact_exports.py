@@ -1,17 +1,34 @@
-"""The facade offers the measures and facts the policy layer reads."""
+"""The facade offers what the policy layer reads: measures, facts, settings types, flags."""
 
 from __future__ import annotations
 
 import pytest
 
 import twinflow.scheduling as facade
-from twinflow.scheduling import explain, stability
+from twinflow.scheduling import explain, model, registry, stability
+from twinflow.scheduling.learning import ktable
+
+EXPORTS = {
+    stability: ("churn_percent",),
+    explain: (
+        "JobLink", "LateFacts", "OperationFacts", "OrderFacts", "Wait", "late_facts", "order_facts",
+    ),
+    model: ("Id", "LoadWeights", "MenuAxes", "MethodParams", "Pipeline", "WeightClass"),
+    ktable: ("KTable", "as_k_lookup"),
+}  # fmt: skip
 
 
 @pytest.mark.parametrize(
-    ("module", "name"),
-    [(stability, "churn_percent"), (explain, "late_facts"), (explain, "order_facts")],
+    ("module", "name"), [(module, name) for module, names in EXPORTS.items() for name in names]
 )
 def test_facade_exports(module: object, name: str) -> None:
     assert name in facade.__all__
     assert getattr(facade, name) is getattr(module, name)
+
+
+def test_facade_answers_solver_flags_by_name() -> None:
+    assert facade.solver_honors_family_campaign is registry.honors_family_campaign
+    assert facade.solver_accepts_tie_break is registry.accepts_tie_break
+    assert facade.solver_honors_family_campaign("edd") is True
+    assert facade.solver_honors_family_campaign("baseline") is False
+    assert facade.solver_accepts_tie_break("tabu") is False

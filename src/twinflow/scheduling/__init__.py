@@ -11,8 +11,17 @@ facade imports no algorithm module, so importing this package never needs the op
 
 from twinflow.scheduling.baseline import BaselineSolver
 from twinflow.scheduling.drum import solve_with_drum
-from twinflow.scheduling.explain import late_facts, order_facts
+from twinflow.scheduling.explain import (
+    JobLink,
+    LateFacts,
+    OperationFacts,
+    OrderFacts,
+    Wait,
+    late_facts,
+    order_facts,
+)
 from twinflow.scheduling.features import problem_features
+from twinflow.scheduling.learning.ktable import KTable, as_k_lookup
 from twinflow.scheduling.model import (
     SCHEMA_VERSION,
     AbsDiffTerm,
@@ -28,14 +37,18 @@ from twinflow.scheduling.model import (
     FamilyMatrixEntry,
     FrozenZone,
     HoldOverride,
+    Id,
     Interval,
     Job,
     Lexicographic,
     LexicographicLevel,
+    LoadWeights,
     LockOverride,
     Machine,
     MachineState,
+    MenuAxes,
     MenuEntry,
+    MethodParams,
     MismatchTerm,
     ObjectiveKind,
     ObjectiveSpec,
@@ -46,6 +59,7 @@ from twinflow.scheduling.model import (
     Override,
     OvertimeInterval,
     Pin,
+    Pipeline,
     PortfolioResult,
     Precedence,
     PreferMachineOverride,
@@ -63,6 +77,7 @@ from twinflow.scheduling.model import (
     SolveResult,
     SplitOverride,
     VerificationResult,
+    WeightClass,
     WeightedSum,
     WeightedTerm,
     WorkCenter,
@@ -78,8 +93,10 @@ from twinflow.scheduling.portfolio.api import (
 )
 from twinflow.scheduling.profile import default_profile, load_profile
 from twinflow.scheduling.registry import UnknownSolverError
+from twinflow.scheduling.registry import accepts_tie_break as solver_accepts_tie_break
 from twinflow.scheduling.registry import available as available_solvers
 from twinflow.scheduling.registry import get as get_solver
+from twinflow.scheduling.registry import honors_family_campaign as solver_honors_family_campaign
 from twinflow.scheduling.registry import is_registered as is_registered_solver
 from twinflow.scheduling.seam import Feature, SolveContext, Solver
 from twinflow.scheduling.setups import SetupTable
@@ -106,24 +123,34 @@ __all__ = [
     "Feature",
     "FrozenZone",
     "HoldOverride",
+    "Id",
     "Interval",
     "Job",
+    "JobLink",
+    "KTable",
+    "LateFacts",
     "Lexicographic",
     "LexicographicLevel",
+    "LoadWeights",
     "LockOverride",
     "Machine",
     "MachineState",
+    "MenuAxes",
     "MenuEntry",
+    "MethodParams",
     "MismatchTerm",
     "ObjectiveKind",
     "ObjectiveSpec",
     "Operation",
+    "OperationFacts",
     "OperationStatus",
     "OperatorNeed",
     "OperatorPool",
+    "OrderFacts",
     "Override",
     "OvertimeInterval",
     "Pin",
+    "Pipeline",
     "PortfolioResult",
     "Precedence",
     "PreferMachineOverride",
@@ -145,10 +172,13 @@ __all__ = [
     "SplitOverride",
     "UnknownSolverError",
     "VerificationResult",
+    "Wait",
+    "WeightClass",
     "WeightedSum",
     "WeightedTerm",
     "WorkCenter",
     "apply_overrides",
+    "as_k_lookup",
     "available_solvers",
     "churn_percent",
     "default_profile",
@@ -169,6 +199,8 @@ __all__ = [
     "solve",
     "solve_portfolio",
     "solve_with_drum",
+    "solver_accepts_tie_break",
+    "solver_honors_family_campaign",
     "validate",
     "verify",
 ]

@@ -29,8 +29,8 @@ HONORS = (
     "ms", "spt", "sqno", "sst", "wspt",
 )  # fmt: skip
 REFUSES = (
-    "baseline", "five_phase", "forward_load", "ortools", "reschedule", "rolling_horizon", "rush_insert",
-    "sa", "sb_makespan", "sb_wt", "tabu",
+    "baseline", "five_phase", "forward_load", "ortools", "reschedule", "rolling_horizon",
+    "rush_insert", "sa", "sb_makespan", "sb_wt", "tabu",
 )  # fmt: skip
 
 
