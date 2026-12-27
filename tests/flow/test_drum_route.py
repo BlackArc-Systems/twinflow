@@ -6,10 +6,13 @@ from importlib import import_module
 from typing import Any
 
 import pytest
-from _flow_shop import order, snapshot, step
+from _flow_shop import daily_hours, order, snapshot, step
 
 from twinflow.erp.schema import ErpSnapshot
+from twinflow.flow.answers import StepRef
+from twinflow.flow.explain import why_this_order
 from twinflow.flow.plan import plan
+from twinflow.flow.policy import PRESETS
 from twinflow.flow.reschedule import Rush, react
 from twinflow.flow.scenarios import Scenario, what_if
 from twinflow.scheduling import DRUM_SHARE, solve_with_drum
@@ -46,10 +49,64 @@ def test_the_drum_solver_decides_the_order_at_the_drum() -> None:
     assert _baked(_policy("OVEN", "spt")) == ["WO-2", "WO-1"]
 
 
+def test_the_method_names_the_drum_and_the_explanation_does_too() -> None:
+    policy = _policy("OVEN", "spt")
+    answer = plan(_shop(), policy)
+    assert answer.source.method == "daily/drum:spt/edd"
+    assert plan(_shop(), _policy(None, "spt")).source.method == "daily/edd"
+    asked = StepRef(order="WO-1", step="20"), StepRef(order="WO-2", step="20")
+    sentences = why_this_order(answer, *asked, policy).sentences
+    assert any("OVEN was planned first by spt (solvers.drum)" in sentence for sentence in sentences)
+
+
+def test_a_drum_plan_keeps_the_frozen_window_of_the_released_plan() -> None:
+    released = plan(_shop(), _policy(None, "spt"))
+    policy = _policy("OVEN", "spt")
+
+    def baked(**settings: Any) -> list[str]:
+        answer = plan(_shop(), {**policy, "reschedule": settings}, previous_plan=released)
+        return [row.order for row in answer.rows if row.center == "OVEN"]
+
+    assert baked() == ["WO-2", "WO-1"]
+    assert baked(frozen_hours=2) == ["WO-1", "WO-2"]
+
+
 def test_an_unknown_drum_center_is_refused_by_name() -> None:
     answer = plan(_shop(), _policy("KILN", "spt"))
     assert answer.status == "refused"
     assert "unknown_drum_center" in {issue.code for issue in answer.issues}
+
+
+def test_a_drum_solver_that_cannot_plan_the_shop_is_refused_and_never_replaced() -> None:
+    """`ortools` cannot pause work at a shift end; the plan is refused, not made another way."""
+    pytest.importorskip("ortools")
+    policy = _policy("OVEN", "ortools")
+    assert plan(_shop(), policy).source.method == "daily/drum:ortools/edd"
+    answer = plan(_shop(calendar=daily_hours(6, 22)), policy)
+    assert (answer.status, answer.rows) == ("refused", ())
+    assert {"unsupported_feature", "drum_not_scheduled"} <= {i.code for i in answer.issues}
+
+
+def _preset() -> dict[str, Any]:
+    data = PRESETS["optimized_drum"].model_dump(mode="json")
+    data["constraints"]["drum_center"] = "OVEN"
+    return data
+
+
+def test_the_preset_uses_the_exact_solver_where_it_can_run() -> None:
+    pytest.importorskip("ortools")
+    answer = plan(_shop(), _preset())
+    assert answer.source.method.startswith("daily/drum:")
+    assert "unsupported_feature" not in {issue.code for issue in answer.issues}
+
+
+def test_the_preset_names_the_stand_in_and_the_refusal_with_shift_calendars() -> None:
+    pytest.importorskip("ortools")
+    answer = plan(_shop(calendar=daily_hours(6, 22)), _preset())
+    # atcs->beam ran; its beam stage found nothing better here, so the first stage is named
+    assert (answer.status, answer.source.method) == ("planned", "daily/drum:atcs/edd")
+    refusal = "solver ortools does not support feature pause"
+    assert refusal in {issue.message for issue in answer.issues}
 
 
 def test_the_drum_share_of_the_budget_reaches_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -65,6 +122,17 @@ def test_the_drum_share_of_the_budget_reaches_the_engine(monkeypatch: pytest.Mon
     policy["solvers"]["drum_share"] = 0.6
     assert plan(_shop(), policy).status == "planned"
     assert seen == [DRUM_SHARE, 0.6]
+
+
+def test_a_what_if_scenario_can_turn_the_drum_on() -> None:
+    base = _policy(None, "spt")
+    base["solvers"]["what_if"] = ["edd"]
+    drum = Scenario(name="oven first", changes={"constraints.drum_center": "OVEN"})
+    answer = what_if(_shop(), base, [drum])
+    (result,) = answer.scenarios
+    assert answer.base.source.method == "what_if/edd"
+    assert result.plan.source.method == "what_if/drum:spt/edd"
+    assert not result.same_as_base
 
 
 def test_the_drum_solvers_count_as_a_change_only_with_a_drum() -> None:

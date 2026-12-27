@@ -33,7 +33,7 @@ from twinflow.flow.answers import (
     source_for,
     swapped_vendors,
 )
-from twinflow.flow.compile import to_profile, with_campaign_limit
+from twinflow.flow.compile import plans_drum_first, to_profile, with_campaign_limit
 from twinflow.flow.policy import Job, SchedulingPolicy, resolve
 from twinflow.scheduling import (
     Override,
@@ -111,8 +111,8 @@ def run_job(
     learning = policy.solvers.learning == "table"
     k_lookup = k_lookup_for(k_table) if learning and k_table is not None else None
     drum = policy.constraints.drum_center
-    if job != "reschedule" and drum is not None:
-        result: PortfolioResultLike = solve_with_drum(
+    if drum is not None and plans_drum_first(policy, job):
+        drummed = solve_with_drum(
             request,
             drum,
             drum_pipelines=policy.solvers.drum,
@@ -121,7 +121,9 @@ def run_job(
             seed=seed,
             k_lookup=cast(Any, k_lookup),
         )
-        source = source.model_copy(update={"method": f"{job}/{DRUM}"})
+        used = f":{drummed.drum_pipeline}" if drummed.drum_pipeline else ""
+        source = source.model_copy(update={"method": f"{job}/{DRUM}{used}"})
+        result: PortfolioResultLike = drummed
     else:
         api = load_portfolio_api()
         if api is None:
