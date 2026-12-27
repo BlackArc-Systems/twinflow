@@ -168,3 +168,5 @@ Rank: no buffer left first (most used first), then the threat level, then the du
 | `queue` (move and queue time) | the center of the step that waits | hidden in `predecessor` |
 
 The tests do not fix names for crew, pin and unexplained waits. Give each its own cause, never one of these. The release date takes the wait up to itself; later material takes only the rest.
+
+`Evidence.delays` is a tuple, maybe empty, on every new plan, and None on a plan stored before the field existed. With None, a release wait and a wait between two steps are `unexplained` with record None, the text leaves the possible causes open, and vendor time after the last step is not shown.
