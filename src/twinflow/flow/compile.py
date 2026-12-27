@@ -55,6 +55,11 @@ def with_campaign_limit(request: SolveRequest, policy: SchedulingPolicy) -> Solv
     return request.model_copy(update={"problem": problem})
 
 
+def plans_drum_first(policy: SchedulingPolicy, job: Job) -> bool:
+    """Daily and what-if plans do, when the policy names a drum. Replans never do."""
+    return job != "reschedule" and policy.constraints.drum_center is not None
+
+
 def move_tolerance(policy: SchedulingPolicy) -> float:
     """Seconds a step may shift before it counts as moved."""
     return policy.reschedule.frozen_tolerance_minutes * SECONDS_PER_MINUTE
@@ -96,7 +101,10 @@ def _frozen_zone(policy: SchedulingPolicy) -> FrozenZone | None:
 def _method_params(policy: SchedulingPolicy, job: Job) -> dict[str, Any]:
     """Solver params, plus the policy settings that the solvers of this job read as params."""
     params: dict[str, Any] = {name: dict(given) for name, given in policy.solvers.params.items()}
-    used = {stage for pipeline in getattr(policy.solvers, job) for stage in stages(pipeline)}
+    pipelines: tuple[str, ...] = getattr(policy.solvers, job)
+    if plans_drum_first(policy, job):
+        pipelines = (*pipelines, *policy.solvers.drum)
+    used = {stage for pipeline in pipelines for stage in stages(pipeline)}
     if policy.solvers.tie_break != "op_id":
         for name in sorted(filter(solver_accepts_tie_break, used)):
             params[name] = {**params.get(name, {}), "tie_break": policy.solvers.tie_break}

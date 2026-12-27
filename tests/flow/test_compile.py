@@ -126,6 +126,34 @@ def test_the_tie_break_goes_to_each_dispatch_solver_of_the_job() -> None:
     assert params == {"edd": {"tie_break": "weight"}, "atcs": {"tie_break": "weight"}}
 
 
+@pytest.mark.parametrize(
+    ("job", "center", "reached"),
+    [("daily", "OVEN", True), ("what_if", "OVEN", True), ("daily", None, False)],
+)
+def test_the_tie_break_reaches_the_drum_solvers_when_the_drum_is_planned(
+    job: Job, center: str | None, reached: bool
+) -> None:
+    policy = resolve(
+        {
+            "id": "shop",
+            "version": 1,
+            "solvers": {"drum": ["atcs->beam"], "tie_break": "weight"},
+            "constraints": {"drum_center": center},
+        }
+    )
+    assert ("atcs" in to_profile(policy, job).scheduling.method_params) == reached
+
+
+def test_a_replan_skips_the_drum_and_its_tie_break() -> None:
+    policy = _policy("solvers", drum=["edd"], tie_break="weight", reschedule=["atcs"])
+    policy = policy.model_copy(
+        update={"constraints": policy.constraints.model_copy(update={"drum_center": "OVEN"})}
+    )
+    assert to_profile(policy, "reschedule").scheduling.method_params == {
+        "atcs": {"tie_break": "weight"}
+    }
+
+
 @pytest.mark.parametrize("job", ["what_if", "reschedule"])
 def test_each_job_has_its_own_solvers_and_budget(job: Job) -> None:
     policy = _policy("solvers", **{job: ["edd"]}, budget_seconds={job: 3})
