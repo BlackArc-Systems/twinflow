@@ -103,7 +103,7 @@ def readiness_report(steps, actuals, finished) -> Readiness: ...
 
 - **Spare time.** Walk back from the due date through the steps left, each in its own calendar, a vendor step in clock time. The spare time is the working time from now to that start, in the calendar of the first open plant step of the path that rules (see Routes). If the walk reaches now, the time that did not fit is negative spare time. Used = 1 - spare / buffer. With one calendar and no vendor this is the formula of the SDD.
 - **Routes.** Every path is walked back. The one that needs the earliest start (on the clock) gives the spare time, the calendar of `seconds_to_due`, and the release date. If several paths do not fit, the largest shortfall counts. The buffer is the work time of the whole route. With named predecessors the steps may be listed in any order. A straight route gives the same numbers named or not.
-- **Waits.** `wait_seconds` of a route step runs on the clock from the end of its step. It adds no work time and no buffer. A half done step still has its whole wait; a finished step holds nothing back. How the wait becomes `FlowStep`s is up to the builder; it is never a `next_center`.
+- **Waits.** `wait_seconds` of a route step runs on the clock from the end of its step. It adds no work time and no buffer. A half done step still has its whole wait; a finished step holds nothing back. How the wait becomes `FlowStep`s is up to the builder; it is never a `next_center`. The wait after the last step does not count, in the plan or in the release date: it is the time before a next step.
 - **Cancelled steps** add no work, wait, vendor time or buffer, and are not finished work in the threat level. The step after one follows what came before it.
 - **Edges.** Allow for float noise at 1/3 and 2/3. At the due second the job is not past due yet.
 - **The buffer keeps its size.** It is `work_time` x ratio, or the fixed hours. Only `used` reads the work left.
@@ -142,7 +142,7 @@ One reason per row: on hold, then material that is not there by the release date
 
 **Due after the calendars end** (4 x `horizon.days`, or `horizon.days` with `horizon.hard`):
 
-- `release`: under `buffer_gate`, `hold` with a blank `release_by` and reason `due_after_calendar`. Only `material_short` blocks.
+- `release`: under `at_order`, released as always, and still named. Under `buffer_gate`, `hold` with a blank `release_by` and reason `due_after_calendar`. Only `material_short` blocks.
 - `buffer_status` keeps the row. The due date counts as the end of the calendars.
 - `plan` under `buffer_gate` plans it without the gate. A backward plan still refuses it.
 - `release`, `buffer_status`, `dispatch_list` and a gated `plan` name it with a soft `due_after_calendar`. The message gives the lowest `horizon.days` that reaches the due date. Calendars stop at 730 days (366 with `horizon.hard`). Past that the message says `730 day limit` (or `366 day limit`) and names no setting.
@@ -171,8 +171,9 @@ Rank: no buffer left first (most used first), then the threat level, then the du
 
 The gate and `buffer_ratios` work the same in `plan`, `react` and `what_if` (base and every scenario). `react` and `what_if` take `buffer_ratios=None` too. A scenario that changes `flow_control` is not `same_as_base` when the plan reads it.
 
-- The order of a `Rush` event is never held, inserted or replanned. Other unreleased orders stay gated.
-- A step locked with a start, a step of the frozen window and a running step keep their place. A plain release date on the job is not enough: with one, today's engine refuses the plan (`no_feasible_slot`).
+- `dispatch_list` shows every step whose predecessors are finished, each at its own center.
+- The order of a `Rush` event, and in every job an order with its `rush` flag, is never held. Other unreleased orders stay gated.
+- A step locked with a start, a step of the frozen window and a running step keep their place. Their order has started, so the gate does not hold its later steps. A plain release date on the job is not enough: with one, today's engine refuses the plan (`no_feasible_slot`).
 - When the gate sets a start, the wait is cause `release` with the order as record, on every first step of the route. Material that comes later takes only the rest.
 - An own ratio outside the limits refuses the plan with `buffer_ratio_invalid`.
 - `buffer_ratios` goes into the run id only when it is given. Without it every run id stays as it is today.
@@ -194,3 +195,7 @@ The gate and `buffer_ratios` work the same in `plan`, `react` and `what_if` (bas
 The tests do not fix names for crew, pin and unexplained waits. Give each its own cause, never one of these. The release date takes the wait up to itself; later material takes only the rest.
 
 `Evidence.delays` is a tuple, maybe empty, on every new plan, and None on a plan stored before the field existed. With None, a release wait and a wait between two steps are `unexplained` with record None, the text leaves the possible causes open, and vendor time after the last step is not shown.
+
+## Known limits
+
+- **A vendor step beside the last plant step.** The engine has one due date for each job, so the vendor time comes off the due date of the whole order. Example: 4 h of work, then 24 h at a vendor beside 40 h of plant work, due in 60 h. The order ends at 44 h, on time, but the plan reports it 8 h late (44 - (60 - 24)). The release date counts each path by itself, so it can disagree with the plan here.
