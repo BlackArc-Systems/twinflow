@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _rows_shop import MONDAY, WEEK, Row, planned, policy, shop_rows, snapshot_of
+from _rows_shop import MONDAY, WEEK, Row, order, planned, policy, shop_rows, snapshot_of
 
 from twinflow import flow
 from twinflow.flow.answers import PlanAnswer
@@ -193,19 +193,26 @@ def test_random_plans_keep_every_shop_rule(rule: str, direction: str) -> None:
     assert (reported > 0) == (direction == "backward")
 
 
+def _without_run_id(answer: Any) -> dict[str, Any]:
+    """The whole answer but `source.run_id`: that one hashes the snapshot, list order included."""
+    data = answer.model_dump(mode="json")
+    del data["source"]["run_id"]
+    return data
+
+
 def test_row_order_of_the_input_does_not_change_the_plan() -> None:
     shop = _random_shop(5)
     lists = ("work_centers", "routing_steps", "work_orders", "capacity_exceptions")
     turned = {**shop, **{name: shop[name][::-1] for name in lists}}
     first, second = (planned(rows, _policy("edd", "backward")) for rows in (shop, turned))
-    assert first.model_dump_json() == second.model_dump_json()
+    assert _without_run_id(first) == _without_run_id(second)
 
 
 def test_row_order_of_the_input_does_not_change_the_queue() -> None:
     shop = _random_shop(5)
     turned = {**shop, "work_orders": shop["work_orders"][::-1]}
-    first, second = (flow.sequence(snapshot_of(rows), "WC-1", "edd") for rows in (shop, turned))
-    assert first.rows and first.model_dump_json() == second.model_dump_json()
+    first, second = (flow.sequence(snapshot_of(rows), "WC-2", "edd") for rows in (shop, turned))
+    assert first.rows and _without_run_id(first) == _without_run_id(second)
 
 
 def test_same_input_gives_identical_bytes_in_a_fresh_process() -> None:
@@ -243,11 +250,14 @@ def test_same_input_gives_identical_bytes_in_a_fresh_process() -> None:
 
 
 def test_the_run_id_follows_the_policy_and_the_input() -> None:
-    def run_id(rows: Row, chosen: dict[str, Any]) -> str:
-        return planned(rows, chosen).source.run_id
+    # The policy keeps past release dates, so the order needs one.
+    released = [order("WO-1", "RTG-1", "2026-01-09", start="2026-01-02")]
 
-    base = run_id(shop_rows(), _policy("edd", "backward"))
-    assert run_id(shop_rows(), _policy("edd", "backward")) == base
-    assert run_id(shop_rows(), _policy("spt", "backward")) != base
-    assert run_id(shop_rows(), _policy("edd", "forward")) != base
-    assert run_id(shop_rows(as_of=MONDAY.replace("08", "09")), _policy("edd", "backward")) != base
+    def run_id(chosen: dict[str, Any], as_of: str = MONDAY) -> str:
+        return planned(shop_rows(work_orders=released, as_of=as_of), chosen).source.run_id
+
+    base = run_id(_policy("edd", "backward"))
+    assert run_id(_policy("edd", "backward")) == base
+    assert run_id(_policy("spt", "backward")) != base
+    assert run_id(_policy("edd", "forward")) != base
+    assert run_id(_policy("edd", "backward"), as_of=MONDAY.replace("08", "09")) != base

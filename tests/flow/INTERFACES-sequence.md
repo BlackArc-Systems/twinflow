@@ -83,6 +83,8 @@ Rules for a route with named predecessors:
 
 `PlanAnswer.moved_forward: tuple[MovedOrder, ...]`, with `MovedOrder(order: str, needed_start: str | None)`, ISO text in plant time. Listed in id order (as `id_order` reads it). Left out of the JSON when empty, because a stored plan is part of the run id of the next one.
 
+`source.run_id` hashes the snapshot digest, which keeps list order. The same shop with its lists in another order gives the same answer with another `run_id`.
+
 ## `sequence`
 
 ```python
