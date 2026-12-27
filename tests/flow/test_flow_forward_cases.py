@@ -1,8 +1,7 @@
 """Forward plans of the retired stage 1 package, on the flow layer, with the same times.
 
-Each case keeps the input rows and the hand-worked times of `tests/schedule_service/test_plan.py`.
-Most of them need no new option, so they already hold on today's engine: they are here to keep
-the numbers when the old package goes.
+Each case keeps the input rows and the hand-worked times of the old package, which is now
+only in git history. Most of them need no new option: they are here to keep its numbers.
 """
 
 from __future__ import annotations

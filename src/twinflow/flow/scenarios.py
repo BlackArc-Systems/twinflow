@@ -9,7 +9,7 @@ from typing import Any, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from twinflow.erp.schema import ErpSnapshot
-from twinflow.flow.answers import PlanAnswer, Source, source_for
+from twinflow.flow.answers import DECIMALS, PlanAnswer, Source, source_for
 from twinflow.flow.compile import to_profile
 from twinflow.flow.plan import PolicyInput, run_job
 from twinflow.flow.policy import PolicyError, SchedulingPolicy, resolve
@@ -107,12 +107,13 @@ def _scenario_policy(base: SchedulingPolicy, scenario: Scenario) -> SchedulingPo
         if scenario.policy is not None:
             return resolve(scenario.policy)
         data = base.model_dump(mode="json")
-        data["alerts"] = base.alerts.model_dump(mode="json")  # left out of the dump while empty
         for path, value in scenario.changes.items():
             section, _, setting = path.partition(".")
-            if not isinstance(data.get(section), dict) or setting not in data[section]:
+            settings = getattr(base, section, None)
+            if not isinstance(settings, BaseModel) or setting not in type(settings).model_fields:
                 raise PolicyError("unknown_setting", f"there is no policy setting {path!r}")
-            data[section][setting] = value
+            # The dump leaves out a section or a setting that is at its default.
+            data.setdefault(section, {})[setting] = value
         return resolve(data)
     except PolicyError as error:
         raise PolicyError(error.code, f"scenario {scenario.name!r}: {error}") from None
@@ -132,7 +133,7 @@ def _what_if_reads(policy: SchedulingPolicy) -> tuple[Any, ...]:
 def _differences(plan: PlanAnswer, base: PlanAnswer) -> dict[str, str]:
     """Scenario minus base for each metric both plans have."""
     return {
-        name: str(Decimal(value) - Decimal(base.metrics[name]))
+        name: str(DECIMALS.subtract(Decimal(value), Decimal(base.metrics[name])))
         for name, value in plan.metrics.items()
         if name in base.metrics
     }

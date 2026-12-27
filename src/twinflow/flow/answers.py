@@ -10,31 +10,36 @@ import hashlib
 import json
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_HALF_EVEN, Decimal
+from decimal import ROUND_HALF_EVEN, Context, Decimal
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field
 
 import twinflow
-from twinflow.erp.build import VendorSwap
+from twinflow.erp.build import FarDue, VendorSwap
 from twinflow.erp.issues import ErpIssue
 from twinflow.erp.schema import ErpSnapshot
 from twinflow.flow.policy import PolicyRef, SchedulingPolicy, policy_ref
 from twinflow.scheduling import (
     CompiledProblem,
     Id,
+    IdOrder,
+    KnownDelay,
     PreviousAssignment,
     PreviousPlan,
     Schedule,
     ScheduleIssue,
+    id_key,
     late_jobs,
 )
 
 ENGINE = "twinflow"
 PLACES = Decimal("0.001")
 HOUR_PLACES = Decimal("0.01")
-SECONDS_PER_HOUR = Decimal(3600)
+SECONDS_PER_HOUR = 3600
+DECIMALS = Context(prec=50, rounding=ROUND_HALF_EVEN)
+"""Every decimal here is worked out in this context, whatever the caller's own one says."""
 Severity = Literal["hard", "soft"]
 
 
@@ -100,6 +105,17 @@ class LateOrder(_Answer):
     seconds_late: str
 
 
+class MovedOrder(_Answer):
+    """An order that a backward plan put forward, and the start its due date asked for.
+
+    `needed_start` is None when the calendars do not reach that far back; see
+    `horizon.look_back_days`.
+    """
+
+    order: str
+    needed_start: str | None
+
+
 class PlantClock:
     """Engine seconds from `as_of` to ISO text in plant time, and back."""
 
@@ -126,6 +142,8 @@ class Evidence(_Answer):
     schedule: Schedule
     as_of: datetime
     plant_timezone: str
+    delays: tuple[KnownDelay, ...] | None = None
+    """The records behind each wait. None: a plan stored before they were kept."""
 
     def clock(self) -> PlantClock:
         return PlantClock(self.as_of, self.plant_timezone)
@@ -155,6 +173,9 @@ class PlanAnswer(_Answer):
     metrics: dict[str, str] = Field(default_factory=dict)
     issues: tuple[Issue, ...] = ()
     source: Source
+    moved_forward: tuple[MovedOrder, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """Orders that could not wait for their due date. Left out of the JSON when there are none,
+    because a stored plan is part of the run id of the next one."""
     evidence: Evidence | None = Field(default=None, exclude=True, repr=False)
 
 
@@ -164,13 +185,18 @@ def refused(issues: Iterable[Issue], source: Source) -> PlanAnswer:
 
 
 def number_text(value: float) -> str:
-    return str(Decimal(repr(value)).quantize(PLACES, rounding=ROUND_HALF_EVEN))
+    return str(Decimal(repr(value)).quantize(PLACES, context=DECIMALS))
+
+
+def quotient_text(numerator: float, denominator: float, places: Decimal) -> str:
+    """One number over another, rounded half to even."""
+    quotient = DECIMALS.divide(Decimal(repr(numerator)), Decimal(repr(denominator)))
+    return str(quotient.quantize(places, context=DECIMALS))
 
 
 def hours_text(seconds: float) -> str:
     """Seconds as hours, to two places, rounded half to even."""
-    hours = Decimal(repr(seconds)) / SECONDS_PER_HOUR
-    return f"{hours.quantize(HOUR_PLACES, rounding=ROUND_HALF_EVEN)} hours"
+    return f"{quotient_text(seconds, SECONDS_PER_HOUR, HOUR_PLACES)} hours"
 
 
 def operation_id(order: str, step: str) -> str:
@@ -268,6 +294,19 @@ def late_orders(evidence: Evidence) -> list[LateOrder]:
     ]
 
 
+def moved_orders(evidence: Evidence, id_order: IdOrder) -> list[MovedOrder]:
+    clock = evidence.clock()
+    return [
+        MovedOrder(
+            order=moved.job_id,
+            needed_start=None if moved.needed_start is None else clock.text(moved.needed_start),
+        )
+        for moved in sorted(
+            evidence.schedule.moved_forward, key=lambda moved: id_key(moved.job_id, id_order)
+        )
+    ]
+
+
 def engine_previous_plan(answer: PlanAnswer, clock: PlantClock) -> PreviousPlan:
     """A released plan as the engine reads it, with times counted from the new `as_of`."""
     return PreviousPlan(
@@ -294,6 +333,16 @@ def erp_issues(found: Iterable[ErpIssue]) -> list[Issue]:
         )
         for issue in found
     ]
+
+
+def far_due_issue(due: FarDue) -> Issue:
+    """The refusal of an order due after the calendars end, with the setting that would help."""
+    if due.horizon_days is None:
+        why = f"past the {due.limit_days} day limit of the calendars"
+    else:
+        why = f"after the calendars end; they reach it with horizon.days = {due.horizon_days}"
+    message = f"{due.order} is due {due.day}, {why}"
+    return Issue(code="due_after_calendar", severity="hard", message=message, record=due.order)
 
 
 def engine_issues(found: Iterable[ScheduleIssue], severity: Severity) -> list[Issue]:

@@ -12,6 +12,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from twinflow.flow.answers import (
+    PLACES,
+    SECONDS_PER_HOUR,
     Evidence,
     Issue,
     PlanAnswer,
@@ -20,6 +22,7 @@ from twinflow.flow.answers import (
     hours_text,
     number_text,
     operation_id,
+    quotient_text,
 )
 from twinflow.flow.plan import PolicyInput
 from twinflow.flow.policy import (
@@ -31,26 +34,45 @@ from twinflow.flow.policy import (
 )
 from twinflow.scheduling import (
     JobLink,
+    LateCause,
+    LateCauseName,
     OperationFacts,
     Wait,
     is_registered_solver,
+    late_causes,
     late_facts,
     order_facts,
     solver_accepts_tie_break,
 )
 
 Names = dict[str, tuple[str, str]]
+SECONDS_PER_DAY = 86_400
 
 
 class _Record(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class ChainLink(_Record):
+    """Hours one record kept an order waiting. `record` is None when none is to blame."""
+
+    cause: LateCauseName
+    record: str | None
+    hours: str
+    text: str
+
+
 class Explanation(_Record):
-    """Sentences about a plan, or the named reason there are none."""
+    """Sentences about a plan, or the named reason there are none.
+
+    `explain_late` also fills `chain`, from the last step back, and `days_late`, which stays
+    None for an order without a due date.
+    """
 
     status: Literal["explained", "refused"]
     sentences: tuple[str, ...] = ()
+    days_late: str | None = None
+    chain: tuple[ChainLink, ...] = ()
     issues: tuple[Issue, ...] = ()
     source: Source
 
@@ -77,7 +99,13 @@ def explain_late(answer: PlanAnswer, order: str, policy: PolicyInput) -> Explana
         _wait_sentence(link, wait, names, chosen) for link in facts.chain for wait in link.waits
     ]
     made = f"The plan was made by {answer.source.method}."
-    return _explained(answer, [first, *waits, made])
+    days = None if facts.due is None else quotient_text(facts.seconds_late, SECONDS_PER_DAY, PLACES)
+    chain = tuple(
+        _chain_link(order, cause, names, chosen)
+        for cause in late_causes(evidence.compiled, facts, evidence.delays)
+    )
+    explained = _explained(answer, [first, *waits, made])
+    return explained.model_copy(update={"days_late": days, "chain": chain})
 
 
 def why_this_order(
@@ -148,6 +176,32 @@ def _bad_pair(answer: PlanAnswer, first: StepRef, second: StepRef) -> Issue | No
     if machines[first.order, first.step] != machines[second.order, second.step]:
         return _issue("different_machines", "the two steps run on different machines")
     return None
+
+
+def _chain_link(order: str, cause: LateCause, names: Names, policy: SchedulingPolicy) -> ChainLink:
+    return ChainLink(
+        cause=cause.cause,
+        record=cause.record,
+        hours=quotient_text(cause.seconds, SECONDS_PER_HOUR, PLACES),
+        text=_cause_text(order, cause, names, policy),
+    )
+
+
+def _cause_text(order: str, cause: LateCause, names: Names, policy: SchedulingPolicy) -> str:
+    hours = hours_text(cause.seconds)
+    if cause.link is None or cause.wait is None:
+        return f"{order} needs {hours} for outside work at {cause.record} after its last step."
+    if cause.cause == "material":
+        why = f"for material from {cause.record}"
+    elif cause.cause == "release":
+        why = "for its release date"
+    elif cause.cause == "vendor":
+        why = f"for outside work at {cause.record}"
+    elif cause.cause == "queue":
+        why = f"to move to and queue at {cause.record}"
+    else:
+        return _wait_sentence(cause.link, cause.wait, names, policy)
+    return f"{_capital(_named(cause.link.operation_id, names))} waited {hours} {why}."
 
 
 def _wait_sentence(link: JobLink, wait: Wait, names: Names, policy: SchedulingPolicy) -> str:

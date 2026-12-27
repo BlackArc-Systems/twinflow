@@ -8,6 +8,7 @@ from twinflow.flow.answers import (
     Evidence,
     Issue,
     LateOrder,
+    MovedOrder,
     PlanAnswer,
     PlanRow,
     Source,
@@ -39,6 +40,9 @@ from twinflow.flow.reschedule import (
 )
 from twinflow.flow.scenarios import Scenario, ScenarioResult, WhatIfAnswer, what_if
 
+# `flow.sequence` is the function: this import binds it over the module of the same name.
+from twinflow.flow.sequence import NotReady, SequenceAnswer, SequenceRow, sequence
+
 __all__ = [
     "PRESETS",
     "AlertRecords",
@@ -50,6 +54,8 @@ __all__ = [
     "LateOrder",
     "LateOutside",
     "MachineDown",
+    "MovedOrder",
+    "NotReady",
     "Periodic",
     "PlanAnswer",
     "PlanRow",
@@ -61,6 +67,8 @@ __all__ = [
     "ScenarioResult",
     "SchedulingPolicy",
     "Scrap",
+    "SequenceAnswer",
+    "SequenceRow",
     "Source",
     "StepRef",
     "SwappedVendor",
@@ -72,6 +80,7 @@ __all__ = [
     "policy_ref",
     "react",
     "resolve",
+    "sequence",
     "what_if",
     "why_this_order",
 ]

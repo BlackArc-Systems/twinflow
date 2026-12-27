@@ -14,7 +14,7 @@ from twinflow.application.portfolio_port import (
     load_k_table_model,
     load_portfolio_api,
 )
-from twinflow.erp.build import BuildResult, build_problem_from_erp
+from twinflow.erp.build import BuildResult, build_problem_from_erp, due_after_calendar
 from twinflow.erp.schema import ErpSnapshot
 from twinflow.flow.answers import (
     Evidence,
@@ -25,7 +25,9 @@ from twinflow.flow.answers import (
     engine_issues,
     engine_previous_plan,
     erp_issues,
+    far_due_issue,
     late_orders,
+    moved_orders,
     number_text,
     plan_rows,
     refused,
@@ -34,7 +36,7 @@ from twinflow.flow.answers import (
     swapped_vendors,
 )
 from twinflow.flow.compile import plans_drum_first, to_profile, with_campaign_limit
-from twinflow.flow.policy import Job, SchedulingPolicy, resolve
+from twinflow.flow.policy import RESCHEDULE, Job, SchedulingPolicy, resolve
 from twinflow.scheduling import (
     Override,
     SolveRequest,
@@ -87,7 +89,8 @@ def run_job(
     A daily plan and a what-if plan the drum first when the policy names one. Replans and rush
     inserts do not: planning the drum again from zero would move more released work.
     """
-    build = build_problem_from_erp(snapshot, to_profile(policy, job, revising=previous is not None))
+    profile = to_profile(policy, job, revising=previous is not None)
+    build = build_problem_from_erp(snapshot, profile)
     inputs = {
         "snapshot": build.snapshot_digest,
         "job": job,
@@ -101,6 +104,10 @@ def run_job(
     refusal = _refusal(policy, build, previous, k_table)
     if refusal or build.request is None:
         return refused(refusal, source)
+    if policy.plans_backward and job != RESCHEDULE:
+        far = due_after_calendar(snapshot, profile.erp, build.request.problem)
+        if far:
+            return refused([far_due_issue(due) for due in far], source)
     request = with_campaign_limit(build.request, policy)
     if overrides:
         given = (*request.overrides, *overrides)
@@ -178,6 +185,7 @@ def _answer(
         schedule=chosen.schedule,
         as_of=snapshot.as_of,
         plant_timezone=snapshot.plant_timezone,
+        delays=build.delays,
     )
     return PlanAnswer(
         status="planned",
@@ -185,6 +193,7 @@ def _answer(
         late_orders=tuple(late_orders(evidence)),
         vendor_swaps=tuple(swapped_vendors(snapshot, policy, build.vendor_swaps)),
         released_from_frozen=tuple(released_steps(evidence)),
+        moved_forward=tuple(moved_orders(evidence, policy.solvers.id_order)),
         metrics={str(kind): number_text(v) for kind, v in chosen.objective_values.items()},
         issues=(*engine_issues(found, "soft"), *erp_issues(build.issues)),
         source=source.model_copy(update={"method": f"{source.method}/{_solver(chosen)}"}),

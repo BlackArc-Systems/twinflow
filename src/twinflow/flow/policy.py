@@ -23,10 +23,17 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from twinflow.erp.profile import ErpPolicy, MaterialOrder, ShiftCrossing
+from twinflow.erp.profile import (
+    MAX_CALENDAR_DAYS,
+    MAX_HORIZON_DAYS,
+    ErpPolicy,
+    MaterialOrder,
+    ShiftCrossing,
+)
 from twinflow.scheduling import (
     DRUM_SHARE,
     Id,
+    IdOrder,
     Lexicographic,
     LexicographicLevel,
     LoadWeights,
@@ -38,7 +45,9 @@ from twinflow.scheduling import (
     SchedulingProfile,
     SetupFunction,
     WeightClass,
+    available_solvers,
     is_registered_solver,
+    solver_accepts_id_order,
     solver_accepts_tie_break,
     solver_honors_family_campaign,
 )
@@ -49,6 +58,9 @@ MAX_SOLVERS = 64
 MAX_HOURS = 8_784
 RESCHEDULE = "reschedule"
 RUSH_INSERT = "rush_insert"
+LATEST_FINISH = "latest_finish"
+"""The solver of a backward plan. Only `flow_control.loading` may ask for it."""
+BASELINE = "baseline"
 ATCS = "atcs"
 RESCHEDULE_SETTINGS = ("churn_weight", "improver", "max_degradation", "warm_rule")
 
@@ -56,6 +68,7 @@ _ENGINE = SchedulingProfile()
 _ERP = ErpPolicy()
 
 Job = Literal["daily", "what_if", "reschedule"]
+Loading = Literal["forward", "backward_then_forward"]
 Reaction = Literal["replan", "ignore"]
 RushReaction = Literal["replan", "insert", "ignore"]
 Budget = Annotated[float, Field(gt=0, le=300)]
@@ -180,10 +193,18 @@ class SolverSettings(_Settings):
     params: MethodParams = Field(default_factory=dict, max_length=MAX_SOLVERS)
     tie_break: Literal["op_id", "due", "release", "weight"] = "op_id"
     learning: Literal["off", "table"] = "off"
+    id_order: IdOrder = Field(default="text", exclude_if=lambda value: value == "text")
+    """How the last tie reads the order numbers: `number` puts WO-9 before WO-10."""
 
     @model_validator(mode="after")
     def _solvers_exist_and_fit(self) -> Self:
         used = self.names()
+        if LATEST_FINISH in used or LATEST_FINISH in self.params:
+            raise PydanticCustomError(
+                "setting_given_twice",
+                "ask for a backward plan with flow_control.loading, not with the solver {name}",
+                {"name": LATEST_FINISH},
+            )
         _require_registered((*sorted(used), *sorted(self.params)))
         repeated = sorted(set(RESCHEDULE_SETTINGS) & set(self.params.get(RESCHEDULE, {})))
         if repeated:
@@ -193,11 +214,11 @@ class SolverSettings(_Settings):
                 {"names": ", ".join(repeated)},
             )
         for name, given in self.params.items():
-            if "tie_break" in given:
+            for setting in sorted({"tie_break", "id_order"} & set(given)):
                 raise PydanticCustomError(
                     "setting_given_twice",
-                    "set tie_break in the solvers section, not in the params of {name}",
-                    {"name": name},
+                    "set {setting} in the solvers section, not in the params of {name}",
+                    {"setting": setting, "name": name},
                 )
         if self.tie_break != "op_id" and not any(map(solver_accepts_tie_break, used)):
             raise PydanticCustomError(
@@ -224,6 +245,8 @@ class ConstraintSettings(_Settings):
     max_family_campaign: int | None = Field(default=None, ge=1, le=100_000)
     outside_vendor_swap: Literal["never", "when_faster"] = "never"
     drum_center: Id | None = None
+    queue_time: StrictBool = Field(default=True, exclude_if=lambda value: value is True)
+    """Whether a step waits out its standard queue time, besides the queue in the plan itself."""
 
 
 class SetupSettings(_Settings):
@@ -238,13 +261,32 @@ class SetupSettings(_Settings):
 class HorizonSettings(_Settings):
     """How far ahead to plan, and how dates and shift ends are read."""
 
-    days: int = Field(default=_ERP.horizon_days, ge=1, le=366)
+    days: int = Field(default=_ERP.horizon_days, ge=1, le=MAX_HORIZON_DAYS)
     hard: StrictBool = _ERP.hard_horizon
     due_at: Literal["end_of_day", "start_of_day"] = _ERP.due_at
     shortage: Literal["flag", "hold"] = _ERP.shortage_policy
     po_grace_hours: Hours = 24.0
     shift_crossing: ShiftCrossing = _ERP.shift_crossing_default
     batch_shift_crossing: ShiftCrossing = _ERP.batch_shift_crossing
+    keep_past_release: StrictBool = Field(default=False, exclude_if=lambda value: value is False)
+    """Whether `fifo` reads the true release dates. False counts every past date as now."""
+    look_back_days: int = Field(
+        default=0, ge=0, le=MAX_CALENDAR_DAYS, exclude_if=lambda value: value == 0
+    )
+    """Days of open time before now, to work out the start an overdue order needed."""
+    whole_seconds: StrictBool = Field(default=False, exclude_if=lambda value: value is False)
+    """Whether each duration rounds up to a whole second."""
+
+
+class FlowControlSettings(_Settings):
+    """How work is let onto the floor."""
+
+    loading: Loading = "forward"
+    """`backward_then_forward` plans each order as late as its due date allows, and one that
+    would have to start in the past forward from now."""
+
+
+NO_FLOW_CONTROL = FlowControlSettings()
 
 
 class StockLimits(_Settings):
@@ -309,9 +351,32 @@ class SchedulingPolicy(_Settings):
     horizon: HorizonSettings = HorizonSettings()
     # The default policy's digest is frozen, so a later field stays out at its default.
     alerts: AlertSettings = Field(default=NO_ALERTS, exclude_if=lambda value: value == NO_ALERTS)
+    flow_control: FlowControlSettings = Field(
+        default=NO_FLOW_CONTROL, exclude_if=lambda value: value == NO_FLOW_CONTROL
+    )
+
+    @property
+    def plans_backward(self) -> bool:
+        return self.flow_control.loading == "backward_then_forward"
+
+    def backward_rule(self, job: Job) -> str:
+        """The one dispatch rule of the job's solvers, for `latest_finish`."""
+        pipelines: tuple[str, ...] = getattr(self.solvers, job)
+        if pipelines == (BASELINE,):
+            return "edd"
+        rules = {solver.name for solver in available_solvers() if solver.family == "dispatch"}
+        if len(pipelines) != 1 or pipelines[0] not in rules:
+            raise PydanticCustomError(
+                "loading_unsupported",
+                "flow_control.loading = backward_then_forward needs one rule in solvers.{job}, "
+                "one of: {rules}",
+                {"job": job, "rules": ", ".join(sorted(rules))},
+            )
+        return pipelines[0]
 
     @model_validator(mode="after")
     def _sections_agree(self) -> Self:
+        self._loading_fits()
         if self.constraints.drum_center is not None and not self.solvers.drum:
             raise PydanticCustomError(
                 "drum_solvers_missing", "constraints.drum_center needs solvers.drum"
@@ -323,8 +388,28 @@ class SchedulingPolicy(_Settings):
                     "constraints.max_family_campaign needs setups.family_param",
                 )
             inserts = {RUSH_INSERT} if self.reschedule.on_rush == "insert" else set()
-            _require_campaign_support(self.solvers.names() | inserts)
+            backward = {LATEST_FINISH} if self.plans_backward else set()
+            _require_campaign_support(self.solvers.names() | inserts | backward)
         return self
+
+    def _loading_fits(self) -> None:
+        """The solvers that will run can keep the loading and both tie settings."""
+        solvers = self.solvers
+        if self.plans_backward:
+            self.backward_rule("daily")
+            self.backward_rule("what_if")
+            if solvers.tie_break != "op_id":
+                raise PydanticCustomError(
+                    "tie_break_unsupported",
+                    "a backward plan cannot keep solvers.tie_break; ties go by solvers.id_order",
+                )
+        elif solvers.id_order != "text":
+            daily = {stage for pipeline in solvers.daily for stage in stages(pipeline)}
+            if not any(map(solver_accepts_id_order, daily)):
+                raise PydanticCustomError(
+                    "id_order_unsupported",
+                    "solvers.id_order needs a dispatch solver in solvers.daily",
+                )
 
 
 class PolicyRef(_Settings):

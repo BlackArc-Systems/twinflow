@@ -126,14 +126,14 @@ class SequenceRow:
 - Order of `not_ready`: order number, then step sequence.
 - Refusals (one hard issue): `unknown_work_center` (record is the center), `unknown_rule` (message has `known: critical_ratio, edd, fifo, spt`), `no_release_date` (`fifo`, for an order that waits at this center). A snapshot with a hard issue is refused with those issues.
 
-## When the stage 1 package goes (T-552)
+## The stage 1 package is gone (T-552)
 
-- `tests/test_boundaries.py` has two tests that need modules in `src/twinflow/schedule_service/`. Change them and add the package to `DELETED_MODULES`.
-- Write `erp/erp.schema.json` and `scheduling/problem.schema.json` again. Retire `docs/schedule-service.md`.
-- A due date of 9999-12-31 crashes `erp/_jobs.py` `due_of` today (the day after does not exist).
+- The package, its tests and its doc are only in git history. `DELETED_MODULES` in `tests/test_boundaries.py` keeps it out.
+- `erp/erp.schema.json` and `scheduling/problem.schema.json` are written again.
+- A due date of 9999-12-31 no longer crashes `erp/_jobs.py` `due_of`.
+- One check has no new home: the same sequence twice in a route. The engine breaks that tie by `op_id`.
 
 ## Not fixed here
 
 - `whole_seconds` with an `as_of` that has part seconds: every date then has the same part. The tests use a whole `as_of`.
-- `whole_seconds` with a machine that has its own setup times: round each one up too. No test covers it.
 - The stage 1 limits of 5,000 orders and 10,000 steps are retired. The snapshot limits cover them.

@@ -1,6 +1,6 @@
 """Plain shop rows as a `twinflow.erp/1` snapshot, for the sequence and plan tests.
 
-The row builders take the inputs of the retired stage 1 cases (`tests/schedule_service`), so
+The row builders take the inputs of the retired stage 1 cases (now only in git history), so
 each case keeps its input and its expected times. Monday 2026-01-05 08:00 is the usual start.
 At a quantity of 100, the `run` of a step is simply its run time in minutes.
 """

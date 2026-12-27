@@ -15,6 +15,7 @@ from twinflow.alerts import (
 )
 from twinflow.erp.profile import ErpPolicy, PlanningProfile
 from twinflow.flow.policy import (
+    LATEST_FINISH,
     RESCHEDULE,
     Job,
     PolicyError,
@@ -26,6 +27,7 @@ from twinflow.scheduling import (
     FrozenZone,
     SchedulingProfile,
     SolveRequest,
+    solver_accepts_id_order,
     solver_accepts_tie_break,
 )
 
@@ -59,7 +61,7 @@ def to_profile(
             frozen_zone=_frozen_zone(policy) if revising else None,
             time_budget_seconds=getattr(solvers.budget_seconds, job),
             robustness_load_targets=objective.robustness_load_targets,
-            default_portfolio=getattr(solvers, job),
+            default_portfolio=_pipelines(policy, job),
             method_params=_method_params(policy, job),
             menu_axes=objective.menu_axes,
             load_weights=objective.load_weights,
@@ -167,6 +169,11 @@ def _erp(policy: SchedulingPolicy) -> ErpPolicy:
         batch_shift_crossing=horizon.batch_shift_crossing,
         use_alternates=constraints.alternate_machines,
         vendor_swap=constraints.outside_vendor_swap,
+        id_order=policy.solvers.id_order,
+        use_queue_time=constraints.queue_time,
+        keep_past_release=horizon.keep_past_release,
+        look_back_days=horizon.look_back_days,
+        whole_seconds=horizon.whole_seconds,
     )
 
 
@@ -180,16 +187,29 @@ def _frozen_zone(policy: SchedulingPolicy) -> FrozenZone | None:
     )
 
 
+def _pipelines(policy: SchedulingPolicy, job: Job) -> tuple[str, ...]:
+    """The solvers of the job. Replans keep their own: a released plan is not loaded again."""
+    if policy.plans_backward and job != RESCHEDULE:
+        return (LATEST_FINISH,)
+    pipelines: tuple[str, ...] = getattr(policy.solvers, job)
+    return pipelines
+
+
 def _method_params(policy: SchedulingPolicy, job: Job) -> dict[str, Any]:
     """Solver params, plus the policy settings that the solvers of this job read as params."""
     params: dict[str, Any] = {name: dict(given) for name, given in policy.solvers.params.items()}
-    pipelines: tuple[str, ...] = getattr(policy.solvers, job)
+    pipelines = _pipelines(policy, job)
     if plans_drum_first(policy, job):
         pipelines = (*pipelines, *policy.solvers.drum)
     used = {stage for pipeline in pipelines for stage in stages(pipeline)}
     if policy.solvers.tie_break != "op_id":
         for name in sorted(filter(solver_accepts_tie_break, used)):
             params[name] = {**params.get(name, {}), "tie_break": policy.solvers.tie_break}
+    if LATEST_FINISH in used:
+        params[LATEST_FINISH] = {"rule": policy.backward_rule(job)}
+    if policy.solvers.id_order != "text":
+        for name in sorted(filter(solver_accepts_id_order, used)):
+            params[name] = {**params.get(name, {}), "id_order": policy.solvers.id_order}
     if RESCHEDULE in used:
         settings = policy.reschedule
         params[RESCHEDULE] = {
