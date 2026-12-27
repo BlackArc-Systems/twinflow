@@ -63,14 +63,16 @@ Warm start [mine; the SDD's "new ops by cheapest insertion" gave 2 to 3 times th
 weighted tardiness on the machine-down bench, and tabu did not recover it]: the
 `unaffected_prefix` (the start-ordered part of the previous plan that no displaced or new
 op reaches) is placed again, so its ops keep their starts, and the dispatch engine with
-the `atcs` rule (`registry.rule`) schedules every other op, the new and the displaced ones
-included. The reference is the same dispatch with no prefix (a fresh ATCS plan). Cuts of
+the `warm_rule` rule (`registry.rule`) schedules every other op, the new and the displaced ones
+included. The reference is the same dispatch with no prefix (a fresh plan). Cuts of
 the prefix at k/8 of its length (longest first, within half the remaining budget) replace
-the incumbent when they move fewer ops and score at most `MAX_DEGRADATION` (Scorer delta
+the incumbent when they move fewer ops and score at most `max_degradation` (Scorer delta
 against the reference) worse than the reference.
 
-Params (`SolveContext.params`): `churn_weight` (number >= 0) and `improver`; an unknown or
-invalid param gives UNKNOWN `invalid_method_param` (DEV-15). The churn weight default is
+Params (`SolveContext.params`): `churn_weight` (number >= 0), `improver`, `max_degradation`
+(number >= 0, default 0.05) and `warm_rule` (a registered rule, default `atcs`); an unknown
+or invalid param gives UNKNOWN `invalid_method_param` (DEV-15), an unregistered improver or
+rule `subsolver_unavailable`. The churn weight default is
 the factory argument `churn_weight` (1.0): the seam hides the profile from solvers, so the
 portfolio passes `profile.churn_weight` as `registry.get("reschedule", churn_weight=...)`;
 the method param wins.
@@ -672,23 +674,38 @@ class RushInsertSolver:
 class _RescheduleSettings:
     churn_weight: float
     improver: str
+    max_degradation: float
+    warm_rule: str
 
     @classmethod
     def from_params(
         cls, params: Mapping[str, ParamValue], default_churn: float
     ) -> _RescheduleSettings:
-        unknown = sorted(set(params) - {"churn_weight", "improver"})
+        unknown = sorted(set(params) - {f.name for f in dataclasses.fields(cls)})
         if unknown:
             raise InvalidParamError(f"unknown param {unknown[0]}")
-        weight = params.get("churn_weight", default_churn)
-        if isinstance(weight, bool) or not isinstance(weight, int | float):
-            raise InvalidParamError("churn_weight must be a number >= 0")
-        if not (math.isfinite(weight) and weight >= 0):
-            raise InvalidParamError("churn_weight must be a number >= 0")
-        improver = params.get("improver", DEFAULT_IMPROVER)
-        if not isinstance(improver, str) or not improver:
-            raise InvalidParamError("improver must be a registered method name")
-        return cls(churn_weight=float(weight), improver=improver)
+        return cls(
+            churn_weight=_number(params, "churn_weight", default_churn),
+            improver=_name(params, "improver", DEFAULT_IMPROVER, "method"),
+            max_degradation=_number(params, "max_degradation", MAX_DEGRADATION),
+            warm_rule=_name(params, "warm_rule", WARM_RULE, "rule"),
+        )
+
+
+def _number(params: Mapping[str, ParamValue], name: str, default: float) -> float:
+    value = params.get(name, default)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise InvalidParamError(f"{name} must be a number >= 0")
+    if not (math.isfinite(value) and value >= 0):
+        raise InvalidParamError(f"{name} must be a number >= 0")
+    return float(value)
+
+
+def _name(params: Mapping[str, ParamValue], name: str, default: str, what: str) -> str:
+    value = params.get(name, default)
+    if not isinstance(value, str) or not value:
+        raise InvalidParamError(f"{name} must be a registered {what} name")
+    return value
 
 
 def unaffected_prefix(index: ProblemIndex, previous: PreviousPlan) -> list[PreviousAssignment]:
@@ -719,11 +736,14 @@ def unaffected_prefix(index: ProblemIndex, previous: PreviousPlan) -> list[Previ
 
 
 def _dispatch_after(
-    index: ProblemIndex, prefix: Sequence[PreviousAssignment], deadline: float | None
+    index: ProblemIndex,
+    prefix: Sequence[PreviousAssignment],
+    deadline: float | None,
+    warm_rule: str,
 ) -> Dispatched | ScheduleIssue:
-    """`prefix` placed again in order, the rest dispatched with the `WARM_RULE` rule."""
+    """`prefix` placed again in order, the rest dispatched with the rule `warm_rule`."""
     try:
-        rule = registry.rule(WARM_RULE)
+        rule = registry.rule(warm_rule)
     except registry.UnknownRuleError as error:
         return _issue("subsolver_unavailable", "problem", str(error))
     engine = DispatchEngine(index, rule)
@@ -745,15 +765,17 @@ def warm_start_plan(
     *,
     churn_tolerance: float = 0.0,
     deadline: float | None = None,
+    max_degradation: float = MAX_DEGRADATION,
+    warm_rule: str = WARM_RULE,
 ) -> Dispatched | ScheduleIssue:
     """The warm start of `reschedule` (module docstring).
 
     The reference is the dispatch with no prefix; each longer cut of `unaffected_prefix`
     (longest first, until `deadline`) replaces the incumbent when its churn is lower and
-    `Scorer(objective, reference).delta(cut, reference) <= MAX_DEGRADATION`.
+    `Scorer(objective, reference).delta(cut, reference) <= max_degradation`.
     """
     prefix = unaffected_prefix(index, previous)
-    reference = _dispatch_after(index, (), None)
+    reference = _dispatch_after(index, (), None, warm_rule)
     if isinstance(reference, ScheduleIssue):
         return reference
     values = functools.partial(
@@ -766,12 +788,12 @@ def warm_start_plan(
     for k in reversed(cuts):
         if deadline is not None and time.monotonic() > deadline:
             break
-        candidate = _dispatch_after(index, prefix[:k], deadline)
+        candidate = _dispatch_after(index, prefix[:k], deadline, warm_rule)
         if isinstance(candidate, ScheduleIssue):
             continue
         candidate_values = values(candidate.decoded)
         churn = candidate_values[ObjectiveKind.CHURN]
-        within = scorer.delta(candidate_values, reference_values) <= MAX_DEGRADATION
+        within = scorer.delta(candidate_values, reference_values) <= max_degradation
         if within and churn < best_churn:
             best, best_churn = candidate, churn
     return best
@@ -827,6 +849,8 @@ class RescheduleSolver:
             objective,
             churn_tolerance=context.churn_tolerance,
             deadline=warm_deadline,
+            max_degradation=settings.max_degradation,
+            warm_rule=settings.warm_rule,
         )
         if isinstance(warm, ScheduleIssue):
             warm = _previous_sequences_plan(index, previous, warm)
@@ -857,6 +881,11 @@ class RescheduleSolver:
         if not registry.is_registered(settings.improver):
             message = f"improver {settings.improver!r} is not registered"
             return _issue("subsolver_unavailable", "profile.method_params.reschedule", message)
+        try:
+            registry.rule(settings.warm_rule)
+        except registry.UnknownRuleError as error:
+            path = f"profile.method_params.{RESCHEDULE}"
+            return _issue("subsolver_unavailable", path, str(error))
         if context.previous_plan is None:
             return _issue("previous_plan_required", "previous_plan", "reschedule needs one")
         return settings, context.previous_plan
