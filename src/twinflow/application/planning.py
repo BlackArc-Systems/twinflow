@@ -70,6 +70,7 @@ from twinflow.application._planning_records import (
     portfolio_records,
     previous_plan,
     rush_records,
+    vendor_swap_fields,
 )
 from twinflow.application._planning_runner import SolveRunner
 from twinflow.application._planning_simulation import (
@@ -81,7 +82,12 @@ from twinflow.application._planning_simulation import (
 from twinflow.application.planning_artifacts import PlanningArtifacts, Provenance
 from twinflow.application.portfolio_port import PortfolioApi
 from twinflow.application.workspace import Workspace
-from twinflow.erp.build import RushOrder, build_problem_from_erp, build_rush_job
+from twinflow.erp.build import (
+    RushOrder,
+    build_problem_from_erp,
+    build_rush_job,
+    rush_vendor_swaps,
+)
 from twinflow.erp.profile import PlanningProfile, profile_digest
 from twinflow.erp.schema import ErpSnapshot
 from twinflow.erp.validate import ValidationReport, validate_snapshot
@@ -371,6 +377,7 @@ class PlanningService:
                 "rush_order": inputs["rush"],
                 "seed": seed,
                 "budget_seconds": budget,
+                **vendor_swap_fields(rush_vendor_swaps(snapshot, problem.profile, rush)),
                 **provenance,
             }
             summary, rows = rush_records(problem, new_plan_id, result, rush_job, origin)

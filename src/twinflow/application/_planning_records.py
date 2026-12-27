@@ -37,7 +37,7 @@ from twinflow.application._planning_models import (
 )
 from twinflow.application.planning_artifacts import Provenance
 from twinflow.application.portfolio_port import CandidateLike, PortfolioResultLike
-from twinflow.erp.build import BuildResult
+from twinflow.erp.build import BuildResult, VendorSwap
 from twinflow.erp.calendars import horizon_seconds
 from twinflow.erp.profile import PlanningProfile
 from twinflow.erp.schema import ErpSnapshot, Lineage
@@ -132,10 +132,16 @@ def build_records(
             },
             "profile": profile.model_dump(mode="json"),
             "horizon_seconds": result.horizon_seconds,
+            **vendor_swap_fields(result.vendor_swaps),
             **provenance.record_fields(),
         }
         rows.append(("problems", record.problem_id, problem_body))
     return record, rows
+
+
+def vendor_swap_fields(swaps: tuple[VendorSwap, ...]) -> dict[str, Any]:
+    """The `vendor_swaps` of a stored record; nothing at all when no vendor was swapped."""
+    return {"vendor_swaps": [swap.model_dump(mode="json") for swap in swaps]} if swaps else {}
 
 
 def objective_values(values: Mapping[ObjectiveKind, float]) -> dict[str, float]:
