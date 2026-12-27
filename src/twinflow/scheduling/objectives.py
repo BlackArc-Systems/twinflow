@@ -234,6 +234,11 @@ def _churn_tolerance(compiled: CompiledProblem) -> float:
     return frozen_zone.tolerance if frozen_zone is not None else 0.0
 
 
+def start_moved(start: float, previous_start: float, tolerance: float) -> bool:
+    """The churn rule for a start: every count of moved operations asks this."""
+    return abs(start - previous_start) > tolerance + TIME_SLACK
+
+
 def _churn(
     assignments: Iterable[Assignment], previous_plan: PreviousPlan | None, tolerance: float
 ) -> float:
@@ -245,7 +250,7 @@ def _churn(
         now_at = current.get(previous.operation_id)
         if now_at is None:
             continue
-        moved = abs(now_at.start - previous.start) > tolerance + TIME_SLACK
+        moved = start_moved(now_at.start, previous.start, tolerance)
         if moved or now_at.machine_id != previous.machine_id:
             changed += 1
     return float(changed)

@@ -34,7 +34,6 @@ from typing import TypeAlias
 from twinflow.scheduling.kernel.decode import Decoded
 from twinflow.scheduling.kernel.index import ProblemIndex
 from twinflow.scheduling.model import (
-    TIME_SLACK,
     EpsilonConstraint,
     Lexicographic,
     ObjectiveKind,
@@ -49,6 +48,7 @@ from twinflow.scheduling.objectives import (
     job_terms,
     level_tolerance,
     signed,
+    start_moved,
     term_scale,
 )
 
@@ -103,7 +103,7 @@ def _churn(
         p = index.pos.get(previous.operation_id)
         if p is None:
             continue
-        moved = abs(decoded.starts[p] - previous.start) > tolerance + TIME_SLACK
+        moved = start_moved(decoded.starts[p], previous.start, tolerance)
         if moved or decoded.options[p].machine_id != previous.machine_id:
             changed += 1
     return float(changed)

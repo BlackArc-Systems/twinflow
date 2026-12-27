@@ -135,3 +135,53 @@ def _chain(starts: list[float]) -> SolveRequest:
         for n, start in enumerate(starts)
     ]
     return SolveRequest.model_validate(data)
+
+
+# --- ortools counts whole microseconds --------------------------------------------------------
+
+CHURN_FIRST = {"mode": "weighted_sum", "terms": [{"kind": "churn", "weight": 1.0}]}
+NO_CHURN = {
+    "mode": "epsilon_constraint",
+    "primary": "makespan",
+    "bounds": [{"kind": "churn", "upper": 0.0}],
+}
+
+
+def _forced_move(
+    before: float, tolerance: float, micros: int, objective: dict[str, Any], *, running: bool
+) -> SolveRequest:
+    """One operation that cannot start before `before` + tolerance + `micros` microseconds."""
+    start = round(before + tolerance + micros * 1e-6, 6)
+    data = _request(0.0, tolerance=tolerance).model_dump(mode="json")
+    job = data["problem"]["jobs"][0]
+    data["problem"]["jobs"] = [job]
+    job["operations"][0]["options"][0]["fixed_seconds"] = 10.0
+    if running:
+        data["problem"]["now"] = start
+        status = {"state": "in_progress", "machine_id": "M", "remaining_seconds": 5.0}
+        job["operations"][0]["status"] = status
+    else:
+        job["operations"][0]["ready_time"] = start
+    data["profile"]["objective"] = objective
+    data["previous_plan"]["assignments"] = [
+        {"operation_id": "A", "machine_id": "M", "start": before}
+    ]
+    return SolveRequest.model_validate(data)
+
+
+@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize("micros", [0, 1, 2])
+@pytest.mark.parametrize("tolerance", [0.0, 5.0])
+@pytest.mark.parametrize("before", [0.0, 1.0, 100.0, 514.285714, 12345.678901])
+def test_ortools_counts_a_move_as_the_evaluator_does(
+    before: float, tolerance: float, micros: int, running: bool
+) -> None:
+    ortools = registry.get("ortools")
+    request = _forced_move(before, tolerance, micros, CHURN_FIRST, running=running)
+    result = solve(request, solver=ortools, budget_seconds=5.0)
+    churn = result.objective_values[ObjectiveKind.CHURN]
+    assert (result.verified, result.schedule.status) == (True, "OPTIMAL")
+    assert result.schedule.best_bound == churn
+    limited = _forced_move(before, tolerance, micros, NO_CHURN, running=running)
+    status = solve(limited, solver=ortools, budget_seconds=5.0).schedule.status
+    assert status == ("INFEASIBLE" if churn else "OPTIMAL")
