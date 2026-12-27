@@ -94,6 +94,7 @@ from twinflow.scheduling.model import ObjectiveSpec, Problem, Schedule, Schedule
 from twinflow.scheduling.objectives import primary_kind
 from twinflow.scheduling.seam import Feature, ParamValue, SolveContext
 from twinflow.scheduling.timeline import (
+    PIN_SLACK,
     Gate,
     MachineTimeline,
     Placed,
@@ -417,7 +418,7 @@ class DispatchState:
         end = self.trial_end(p, m)
         if end is None:  # no slot at all: placing it reports the issue
             return True
-        return all(end <= latest + _EPS for _, latest in pending)
+        return all(end <= latest + PIN_SLACK for _, latest in pending)
 
     def candidates(self, m: int) -> Mapping[int, float]:
         """Ready ops eligible on machine `m` with their est on it."""

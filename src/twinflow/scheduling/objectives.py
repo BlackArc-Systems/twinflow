@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import Literal
 
 from twinflow.scheduling.model import (
+    TIME_SLACK,
     Assignment,
     CompiledProblem,
     EpsilonConstraint,
@@ -121,7 +122,7 @@ def evaluate(
 
     Churn counts operations present in both `previous_plan` and `schedule` whose machine
     changed or whose start moved by more than the frozen-zone tolerance (0 when the profile
-    has no frozen zone); 0 without a previous plan.
+    has no frozen zone), a rounding error of `TIME_SLACK` aside; 0 without a previous plan.
 
     The schedule is expected to have passed `verify`: an assignment to a machine that is not
     in the problem or not an option of its operation raises `KeyError`.
@@ -244,7 +245,7 @@ def _churn(
         now_at = current.get(previous.operation_id)
         if now_at is None:
             continue
-        moved = abs(now_at.start - previous.start) > tolerance
+        moved = abs(now_at.start - previous.start) > tolerance + TIME_SLACK
         if moved or now_at.machine_id != previous.machine_id:
             changed += 1
     return float(changed)

@@ -32,6 +32,7 @@ from twinflow.scheduling import calendar_math
 from twinflow.scheduling.calendar_math import Intervals
 from twinflow.scheduling.model import (
     MAX_TEXT_LENGTH,
+    TIME_SLACK,
     Assignment,
     CompiledProblem,
     ExcludeMachineOverride,
@@ -56,7 +57,7 @@ from twinflow.scheduling.model import (
 from twinflow.scheduling.objectives import evaluate, primary_kind
 from twinflow.scheduling.setups import SetupTable
 
-TOLERANCE = 1e-6
+TOLERANCE = TIME_SLACK
 """Absolute slack in seconds for every time comparison; also abs/rel slack of the objective."""
 
 PRIMARY_PATH = "primary_value"
