@@ -8,6 +8,7 @@ from _flow_shop import order, snapshot, step
 
 from twinflow.erp.schema import ErpSnapshot
 from twinflow.flow.plan import plan
+from twinflow.flow.scenarios import Scenario, what_if
 
 MACHINES = {"CUT-1": "CUT", "CUT-2": "CUT", "OVEN-1": "OVEN"}
 
@@ -45,3 +46,11 @@ def test_an_unknown_drum_center_is_refused_by_name() -> None:
     answer = plan(_shop(), _policy("KILN", "spt"))
     assert answer.status == "refused"
     assert "unknown_drum_center" in {issue.code for issue in answer.issues}
+
+
+def test_the_drum_solvers_count_as_a_change_only_with_a_drum() -> None:
+    change = Scenario(name="longest first", changes={"solvers.drum": ["lpt"]})
+    with_drum = what_if(_shop(), _policy("OVEN", "spt"), [change])
+    without = what_if(_shop(), _policy(None, "spt"), [change])
+    assert not with_drum.scenarios[0].same_as_base
+    assert without.scenarios[0].same_as_base
