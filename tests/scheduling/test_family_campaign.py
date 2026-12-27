@@ -226,3 +226,10 @@ def test_pareto_points_are_refused_not_offered() -> None:
     assert all(not c.verified for c in points)
     assert {i.code for c in points for i in c.issues} == {"unsupported_feature"}
     assert limited.recommended == "00:spt"
+
+
+def test_default_is_left_out_of_a_dump_so_stored_digests_hold() -> None:
+    assert "max_family_campaign" not in _request(_hand_jobs(), None).problem.model_dump()
+    limited = _request(_hand_jobs(), 2)
+    assert limited.problem.model_dump()["max_family_campaign"] == 2
+    assert SolveRequest.model_validate_json(limited.model_dump_json()) == limited

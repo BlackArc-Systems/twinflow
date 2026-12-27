@@ -567,7 +567,8 @@ class SchedulingProfile(_Contract):
     load_weights: LoadWeights | None = None
     churn_weight: NonNegFloat = 0.0
     workers: int = Field(default=1, ge=1, le=16)
-    expedite_class: WeightClass = 4
+    # Left out of a dump at its default, so digests stored before it existed still match.
+    expedite_class: WeightClass = Field(default=4, exclude_if=lambda value: value == 4)
 
     @model_validator(mode="after")
     def _class_weights_cover_each_class(self) -> Self:
@@ -603,7 +604,10 @@ class Problem(_Contract):
     calendars: tuple[Calendar, ...] = Field(default=(), max_length=MAX_MACHINES)
     operator_pools: tuple[OperatorPool, ...] = Field(default=(), max_length=MAX_MACHINES)
     setup_functions: tuple[SetupFunction, ...] = Field(default=(), max_length=MAX_MACHINES)
-    max_family_campaign: int | None = Field(default=None, ge=1)
+    # Left out of a dump at its default, so digests stored before it existed still match.
+    max_family_campaign: int | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _within_total_size_bounds(self) -> Self:

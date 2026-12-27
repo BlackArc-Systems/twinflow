@@ -58,3 +58,8 @@ def test_expedite_class_sets_the_tier_and_changes_the_schedule() -> None:
 def test_expedite_class_must_be_a_weight_class() -> None:
     with pytest.raises(ValidationError):
         SchedulingProfile.model_validate({"expedite_class": 3})
+
+
+def test_default_is_left_out_of_a_dump_so_stored_digests_hold() -> None:
+    assert "expedite_class" not in SchedulingProfile().model_dump(mode="json")
+    assert SchedulingProfile(expedite_class=2).model_dump(mode="json")["expedite_class"] == 2
