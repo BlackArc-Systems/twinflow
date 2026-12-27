@@ -26,6 +26,8 @@ MAX_ID_LENGTH = 200
 MAX_TEXT_LENGTH = 2_000
 WEIGHT_CLASSES = frozenset({1, 2, 4})
 SPLIT_SUM_TOLERANCE = 1e-9
+TIME_SLACK = 1e-6
+"""Seconds two times may differ and still count as the same: plans are stored rounded."""
 
 Id = Annotated[str, Field(min_length=1, max_length=MAX_ID_LENGTH)]
 Text = Annotated[str, Field(min_length=1, max_length=MAX_TEXT_LENGTH)]

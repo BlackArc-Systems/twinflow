@@ -5,7 +5,8 @@ effect. Solvers, the verifier and the evaluator see only the compiled problem. T
 compile step is pure and deterministic: overrides apply by kind in the fixed order hold,
 split, priority and expedite, exclude_machine, prefer_machine, lock, and by override id
 within a kind, so the order of the request list never changes the result. The frozen
-zone applies last, so a lock or hard machine removal on a frozen operation wins over it.
+zone applies last, so a lock or hard machine removal on a frozen operation wins over it. A
+pin that cannot hold any more is released too, with all frozen work after it in the route.
 
 Target resolution: a job or operation id that was split resolves to its children; an id
 of a held job resolves to nothing (the override is skipped, the job is not solved); any
@@ -17,7 +18,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
+from twinflow.scheduling.calendar_math import Intervals, intersect, next_working
 from twinflow.scheduling.model import (
+    TIME_SLACK,
     CompiledProblem,
     ExcludeMachineOverride,
     ExpediteOverride,
@@ -31,6 +34,7 @@ from twinflow.scheduling.model import (
     PreferMachineOverride,
     PreviousAssignment,
     PriorityOverride,
+    Problem,
     ProcessingOption,
     ScheduleIssue,
     SolveRequest,
@@ -489,7 +493,13 @@ def _lock_pin(lock: LockOverride) -> Pin:
 
 
 def _apply_frozen_zone(state: _State, request: SolveRequest) -> None:
-    """Pin previous-plan ops that start before `until` to their machine, start +- tolerance."""
+    """Pin previous-plan ops that start before `until` to their machine, start +- tolerance.
+
+    Only pending ops: a done op is skipped, and the status of an op in progress already fixes
+    it at `now`. A lock wins over the zone and releases its own op only. An op whose place
+    is gone (`_place_is_gone`) is released with every frozen op after it in the route,
+    directly or further back.
+    """
     zone = request.profile.frozen_zone
     if zone is None:
         return
@@ -500,28 +510,100 @@ def _apply_frozen_zone(state: _State, request: SolveRequest) -> None:
             "a frozen zone needs a previous plan",
         )
         return
-    for assignment in request.previous_plan.assignments:
-        if assignment.start < zone.until:
+    frozen = {
+        a.operation_id: a
+        for a in request.previous_plan.assignments
+        if a.start < zone.until and _is_pending(state, a.operation_id)
+    }
+    hours = _Hours.of(request.problem)
+    now = request.problem.now
+    gone = [
+        op_id
+        for op_id, a in frozen.items()
+        if op_id not in state.locked_by and _place_is_gone(state, hours, now, a, zone.tolerance)
+    ]
+    released = _with_followers(state, gone) | state.locked_by.keys()
+    state.released.update(released & frozen.keys())
+    for op_id, assignment in frozen.items():
+        if op_id not in released:
             _freeze(state, assignment, zone.tolerance)
 
 
-def _freeze(state: _State, assignment: PreviousAssignment, tolerance: float) -> None:
-    """Pin one op; a lock on it or a hard removal of its machine wins and releases it.
+def _is_pending(state: _State, op_id: str) -> bool:
+    return op_id in state.op_owner and _operation(state, op_id).status.state == "pending"
 
-    Done ops are skipped; so are in-progress ops, which their status already fixes at `now`.
+
+def _place_is_gone(
+    state: _State, hours: _Hours, now: float, assignment: PreviousAssignment, tolerance: float
+) -> bool:
+    """True when the op cannot go back to its previous machine and start.
+
+    The machine is no option of the op any more (a hard override removed it, or the problem
+    did), the start window is over at `now`, or the machine and the op's crew share no
+    working time in the window.
     """
-    op_id = assignment.operation_id
-    if op_id not in state.op_owner or _operation(state, op_id).status.state != "pending":
-        return
-    if op_id in state.locked_by or (op_id, assignment.machine_id) in state.removed_by:
-        state.released.add(op_id)
-        return
+    op_id, machine_id = assignment.operation_id, assignment.machine_id
+    op = _operation(state, op_id)
+    if machine_id not in {o.machine_id for o in op.options}:
+        return True
+    earliest = max(now, assignment.start - tolerance)
+    opening = next_working(hours.shared(machine_id, op), earliest)
+    return opening is None or opening > assignment.start + tolerance + TIME_SLACK
+
+
+@dataclass(frozen=True)
+class _Hours:
+    """Working hours of machines and crews; shared hours are worked out once per combination."""
+
+    calendars: dict[str | None, Intervals]
+    machine_calendar: dict[str, str | None]
+    pool_calendar: dict[str, str | None]
+    known: dict[tuple[str | None, ...], Intervals] = field(default_factory=dict)
+
+    @classmethod
+    def of(cls, problem: Problem) -> _Hours:
+        return cls(
+            calendars={c.id: c.intervals for c in problem.calendars},
+            machine_calendar={m.id: m.calendar_id for m in problem.machines},
+            pool_calendar={p.id: p.calendar_id for p in problem.operator_pools},
+        )
+
+    def shared(self, machine_id: str, op: Operation) -> Intervals:
+        """When the machine and every crew the op needs work; None means always."""
+        pools = (self.pool_calendar.get(need.pool_id) for need in op.operator_needs)
+        ids = (self.machine_calendar.get(machine_id), *pools)
+        if ids not in self.known:
+            common: Intervals = None
+            for calendar_id in ids:
+                common = intersect(common, self.calendars.get(calendar_id))
+            self.known[ids] = common
+        return self.known[ids]
+
+
+def _with_followers(state: _State, op_ids: Iterable[str]) -> set[str]:
+    """`op_ids` and every pending op that comes after one of them, at any distance."""
+    followers: dict[str, list[str]] = {}
+    for job in state.jobs.values():
+        for op in job.operations:
+            for link in op.predecessors:
+                followers.setdefault(link.operation_id, []).append(op.id)
+    reached = set(op_ids)
+    waiting = list(reached)
+    while waiting:
+        for op_id in followers.get(waiting.pop(), ()):
+            if op_id not in reached and _is_pending(state, op_id):
+                reached.add(op_id)
+                waiting.append(op_id)
+    return reached
+
+
+def _freeze(state: _State, assignment: PreviousAssignment, tolerance: float) -> None:
     pin = Pin(
         machine_id=assignment.machine_id,
         earliest_start=assignment.start - tolerance,
         latest_start=assignment.start + tolerance,
     )
-    _update_op(state, op_id, lambda op: op.model_copy(update={"pin": pin}))
+    _update_op(state, assignment.operation_id, lambda op: op.model_copy(update={"pin": pin}))
 
 
 # --- assembly -------------------------------------------------------------------------------

@@ -746,15 +746,34 @@ def _frozen_issues(
 ) -> Iterator[ScheduleIssue]:
     """`frozen`: a previous assignment starting before `until` keeps its machine and start.
 
-    Checked when the op is still solved (in the compiled problem, pending, its job open)
-    and no raw hard override releases it: a lock on it, an exclude of its previous
-    machine, or a prefer of another machine. Start may move by the zone's tolerance.
+    Checked when the op is still solved (in the compiled problem, pending, its job open) and
+    nothing frees it. Start may move by the zone's tolerance. Worked out here, not read from
+    `released_from_frozen`. A raw hard lock frees its own op. A raw hard override of the old
+    machine (`_overridden`) or an old place that cannot be used (`_place_lost`) frees the op
+    and all frozen ops after it.
     """
     zone = index.compiled.profile.frozen_zone
     if zone is None or previous_plan is None:
         return
-    for previous in previous_plan.assignments:
-        if previous.start >= zone.until or not _frozen_applies(index, previous, raw_overrides):
+    in_zone = [
+        p
+        for p in previous_plan.assignments
+        if p.start < zone.until and _still_solved(index, p.operation_id)
+    ]
+    locked = {
+        o.operation_id
+        for o in raw_overrides
+        if isinstance(o, LockOverride) and o.hardness == "hard"
+    }
+    moved_away = {
+        p.operation_id
+        for p in in_zone
+        if p.operation_id not in locked
+        and (_overridden(index, p, raw_overrides) or _place_lost(index, p, zone.tolerance))
+    }
+    free = locked | _downstream(index, moved_away)
+    for previous in in_zone:
+        if previous.operation_id in free:
             continue
         a = by_op.get(previous.operation_id)
         if a is None:
@@ -768,24 +787,56 @@ def _frozen_issues(
             yield _issue("frozen", a.operation_id, message)
 
 
-def _frozen_applies(
-    index: _Index, previous: PreviousAssignment, raw_overrides: Iterable[Override]
-) -> bool:
-    op = index.operation.get(previous.operation_id)
+def _still_solved(index: _Index, op_id: str) -> bool:
+    op = index.operation.get(op_id)
     if op is None or op.status.state != "pending":
         return False
-    job = index.job_of[op.id]
-    if job.id in index.held_jobs or job.status != "open":
-        return False
-    return not any(_releases(o, op.id, job.id, previous.machine_id) for o in raw_overrides)
+    job = index.job_of[op_id]
+    return job.id not in index.held_jobs and job.status == "open"
+
+
+def _overridden(
+    index: _Index, previous: PreviousAssignment, raw_overrides: Iterable[Override]
+) -> bool:
+    op_id = previous.operation_id
+    job_id = index.job_of[op_id].id
+    return any(_releases(o, op_id, job_id, previous.machine_id) for o in raw_overrides)
+
+
+def _place_lost(index: _Index, previous: PreviousAssignment, tolerance: float) -> bool:
+    """The old machine is no option, or no working instant of the start window is left."""
+    if (previous.operation_id, previous.machine_id) not in index.option:
+        return True
+    first = max(index.compiled.problem.now, previous.start - tolerance)
+    last = previous.start + tolerance + TOLERANCE
+    calendar = index.effective_calendar(
+        index.machine[previous.machine_id], index.operation[previous.operation_id]
+    )
+    opening = calendar_math.next_working(calendar, first)
+    return opening is None or opening > last
+
+
+def _downstream(index: _Index, op_ids: set[str]) -> set[str]:
+    """`op_ids` plus all pending operations that wait for one of them, however far back."""
+    if not op_ids:
+        return op_ids
+    waits: dict[str, list[str]] = defaultdict(list)
+    for op in index.operation.values():
+        if op.status.state == "pending":
+            for link in op.predecessors:
+                waits[link.operation_id].append(op.id)
+    found, frontier = set(op_ids), list(op_ids)
+    while frontier:
+        new = [o for o in waits[frontier.pop()] if o not in found]
+        found.update(new)
+        frontier.extend(new)
+    return found
 
 
 def _releases(override: Override, op_id: str, job_id: str, machine_id: str) -> bool:
-    """True when a hard raw override wins over the frozen pin of `op_id` on `machine_id`."""
+    """True when a hard raw machine override takes the frozen `op_id` off `machine_id`."""
     if override.hardness != "hard":
         return False
-    if isinstance(override, LockOverride):
-        return override.operation_id == op_id
     if isinstance(override, ExcludeMachineOverride | PreferMachineOverride):
         targets = override.operation_id == op_id or override.job_id == job_id
         excluded = isinstance(override, ExcludeMachineOverride)
