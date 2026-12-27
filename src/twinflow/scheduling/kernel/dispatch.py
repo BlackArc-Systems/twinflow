@@ -892,6 +892,8 @@ class DispatchSolver:
     """
 
     enforces_budget: ClassVar[bool] = True
+    honors_family_campaign: ClassVar[bool] = True
+    accepts_tie_break: ClassVar[bool] = True
 
     __slots__ = ("_mode", "_name", "_rule_factory")
 

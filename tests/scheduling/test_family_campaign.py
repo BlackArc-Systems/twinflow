@@ -18,7 +18,6 @@ from kernel_cases import machine, op, request_from
 from pydantic import ValidationError
 
 from twinflow.scheduling import registry, solve_portfolio
-from twinflow.scheduling.features import problem_features
 from twinflow.scheduling.kernel.dispatch import DispatchEngine, gt_branch
 from twinflow.scheduling.kernel.index import ProblemIndex
 from twinflow.scheduling.model import Problem, SolveRequest, SolveResult
@@ -30,8 +29,8 @@ HONORS = (
     "ms", "spt", "sqno", "sst", "wspt",
 )  # fmt: skip
 REFUSES = (
-    "baseline", "five_phase", "forward_load", "ortools", "rolling_horizon", "sa", "sb_makespan",
-    "sb_wt", "tabu",
+    "baseline", "five_phase", "forward_load", "ortools", "reschedule", "rolling_horizon", "rush_insert",
+    "sa", "sb_makespan", "sb_wt", "tabu",
 )  # fmt: skip
 
 
@@ -88,9 +87,28 @@ def test_limit_defaults_to_none_and_must_be_one_or_more() -> None:
         _request(_hand_jobs(), 0)
 
 
-def test_feature_is_derived_from_the_field() -> None:
-    assert Feature.FAMILY_CAMPAIGN not in problem_features(_request(_hand_jobs(), None).problem)
-    assert Feature.FAMILY_CAMPAIGN in problem_features(_request(_hand_jobs(), 2).problem)
+def test_a_solver_must_opt_in() -> None:
+    assert {i.name for i in registry.available() if registry.honors_family_campaign(i.name)} == set(
+        HONORS
+    )
+
+
+def test_a_solver_without_the_flag_is_never_called() -> None:
+    calls: list[Problem] = []
+
+    class Silent:
+        name = "silent"
+        capabilities = frozenset(Feature)
+
+        def solve(self, problem: Problem, **_: Any) -> Any:
+            calls.append(problem)
+            raise AssertionError("must not run")
+
+    result = solve(_request(_hand_jobs(), 2), solver=Silent())
+    assert calls == []
+    (issue,) = result.issues
+    assert issue.code == "unsupported_feature"
+    assert issue.message == "solver silent does not honor max_family_campaign"
 
 
 # --- the rule by hand ------------------------------------------------------------------------
@@ -186,21 +204,19 @@ def _longest_avoidable_run(problem: Problem, order: Sequence[str]) -> int:
 
 @pytest.mark.parametrize("name", HONORS)
 def test_honoring_solver_keeps_the_limit(name: str) -> None:
-    assert Feature.FAMILY_CAMPAIGN in registry.get(name).capabilities
     request = _request(_hand_jobs(), 2)
     assert _longest_avoidable_run(request.problem, _order(_solve(request, name))) <= 2
 
 
 @pytest.mark.parametrize("name", REFUSES)
 def test_other_solver_refuses_the_limit_by_name(name: str) -> None:
-    info = {i.name: i for i in registry.available()}[name]
-    assert Feature.FAMILY_CAMPAIGN not in info.capabilities
     if name == "ortools":
         pytest.importorskip("ortools")
     result = solve(_request(_hand_jobs(), 2), solver=registry.get(name))
     assert result.schedule.status == "UNKNOWN"
     assert [i.code for i in result.issues] == ["unsupported_feature"]
-    assert "family_campaign" in result.issues[0].message
+    assert "max_family_campaign" in result.issues[0].message
+    assert name in result.issues[0].message
 
 
 def test_pareto_points_are_refused_not_offered() -> None:

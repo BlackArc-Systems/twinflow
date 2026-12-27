@@ -79,7 +79,6 @@ from twinflow.scheduling.model import (
 )
 from twinflow.scheduling.registry import SolverSpec
 from twinflow.scheduling.seam import (
-    WITHOUT_CAMPAIGN,
     Feature,
     OptionalDependencyError,
     ParamValue,
@@ -796,8 +795,8 @@ class RollingHorizonSolver:
 
     @property
     def capabilities(self) -> frozenset[Feature]:
-        """Every feature but the campaign limit: the decoder places the final plan."""
-        return WITHOUT_CAMPAIGN
+        """Every feature: the decoder places the final plan."""
+        return frozenset(Feature)
 
     def solve(
         self,
@@ -833,7 +832,7 @@ SOLVERS = (
         family="decomposition",
         factory=RollingHorizonSolver,
         deterministic=True,
-        capabilities=WITHOUT_CAMPAIGN,
+        capabilities=frozenset(Feature),
     ),
 )
 """Registry entries (D-069)."""

@@ -88,3 +88,8 @@ def test_unknown_value_is_a_named_issue(name: str, value: Any) -> None:
 def test_tie_break_is_not_a_rule_param() -> None:
     with pytest.raises(ValueError, match="tie_break is a solver param"):
         registry.rule("atcs", tie_break="due")
+
+
+def test_registry_tells_which_solvers_read_the_param() -> None:
+    dispatch = {i.name for i in registry.available() if i.family in ("dispatch", "composite")}
+    assert {i.name for i in registry.available() if registry.accepts_tie_break(i.name)} == dispatch

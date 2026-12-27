@@ -70,7 +70,7 @@ from twinflow.scheduling.model import (
 )
 from twinflow.scheduling.objectives import primary_kind, signed
 from twinflow.scheduling.registry import SolverSpec
-from twinflow.scheduling.seam import WITHOUT_CAMPAIGN, Feature, ParamValue, SolveContext
+from twinflow.scheduling.seam import Feature, ParamValue, SolveContext
 
 TABU = "tabu"
 SA = "sa"
@@ -545,8 +545,8 @@ class LocalSearchSolver:
 
     @property
     def capabilities(self) -> frozenset[Feature]:
-        """Every feature but the campaign limit: every kept plan goes through the decoder."""
-        return WITHOUT_CAMPAIGN
+        """Every feature: every kept plan goes through the decoder."""
+        return frozenset(Feature)
 
     def solve(
         self,
@@ -592,14 +592,14 @@ SOLVERS = (
         family="improvement",
         factory=functools.partial(LocalSearchSolver, TABU, _tabu, _TabuSettings.from_params),
         deterministic=True,
-        capabilities=WITHOUT_CAMPAIGN,
+        capabilities=frozenset(Feature),
     ),
     SolverSpec(
         name=SA,
         family="improvement",
         factory=functools.partial(LocalSearchSolver, SA, _anneal, _AnnealSettings.from_params),
         deterministic=False,
-        capabilities=WITHOUT_CAMPAIGN,
+        capabilities=frozenset(Feature),
     ),
 )
 """Registry entries (D-069)."""

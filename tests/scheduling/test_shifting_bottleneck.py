@@ -100,7 +100,7 @@ def test_registered_as_deterministic_decomposition_with_every_feature(name: str)
 
     assert info.family == "decomposition"
     assert info.deterministic is True
-    assert info.capabilities == frozenset(Feature) - {Feature.FAMILY_CAMPAIGN}
+    assert info.capabilities == frozenset(Feature)
     assert info.module == "twinflow.scheduling.algorithms.shifting_bottleneck"
 
 

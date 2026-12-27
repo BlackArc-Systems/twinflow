@@ -42,12 +42,6 @@ class Feature(StrEnum):
     IN_PROGRESS = "in_progress"
     MACHINE_STATE = "machine_state"
     UNATTENDED = "unattended"
-    FAMILY_CAMPAIGN = "family_campaign"
-
-
-WITHOUT_CAMPAIGN = frozenset(Feature) - {Feature.FAMILY_CAMPAIGN}
-"""Capabilities of a solver that keeps every rule but `Problem.max_family_campaign`: it
-moves or places operations outside the dispatch engine, which can undo a campaign break."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -104,3 +98,17 @@ def enforces_budget(solver: Solver) -> bool:
     so `Schedule.budget_enforced` and `time_limit_applied` never overclaim.
     """
     return getattr(solver, "enforces_budget", False) is True
+
+
+def honors_family_campaign(solver: Solver) -> bool:
+    """True when `solver` keeps `Problem.max_family_campaign`; `solve()` refuses it otherwise.
+
+    A solver declares it with an attribute `honors_family_campaign = True`, only when every
+    plan it returns was placed by the dispatch engine: a later move can undo a break.
+    """
+    return getattr(solver, "honors_family_campaign", False) is True
+
+
+def accepts_tie_break(solver: Solver) -> bool:
+    """True when `solver` declares `accepts_tie_break = True`: it reads the `tie_break` param."""
+    return getattr(solver, "accepts_tie_break", False) is True

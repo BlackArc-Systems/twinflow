@@ -1,8 +1,7 @@
 """Construction: Giffler-Thompson, forward and backward loading (COMP-012, REQ-097, REQ-098).
 
 Registers `gt_active`, `forward_load` and `backward_load` (family `construction`,
-deterministic, every `Feature`; `forward_load` all but the family campaign limit, since gap
-insertion can put an op inside a campaign). Param `rule` (`SolveContext.params`, default `atcs`): a
+deterministic, every `Feature`). Param `rule` (`SolveContext.params`, default `atcs`): a
 priority rule by registry name (`registry.rule`: every `dispatch`-family rule, `atc`,
 `atcs`); any other value or param gives UNKNOWN with `invalid_method_param`. A missing
 `atcs` leaf behind the default gives UNKNOWN with `subsolver_unavailable` (D-069).
@@ -77,7 +76,7 @@ from twinflow.scheduling.model import (
     ScheduleIssue,
 )
 from twinflow.scheduling.registry import SolverSpec
-from twinflow.scheduling.seam import WITHOUT_CAMPAIGN, Feature, ParamValue, SolveContext
+from twinflow.scheduling.seam import Feature, ParamValue, SolveContext
 
 DEFAULT_RULE = "atcs"
 DEFAULT_WINDOW = 0.75
@@ -417,9 +416,14 @@ class ConstructionSolver:
         return self._name
 
     @property
+    def honors_family_campaign(self) -> bool:
+        """Not `forward_load`: gap insertion can put an op inside a campaign."""
+        return self._name != "forward_load"
+
+    @property
     def capabilities(self) -> frozenset[Feature]:
-        """What `_METHOD_CAPABILITIES` declares for this method."""
-        return _METHOD_CAPABILITIES[self._name]
+        """Every feature: placement goes through the shared timelines and the decoder."""
+        return frozenset(Feature)
 
     def solve(
         self,
@@ -446,19 +450,13 @@ _METHODS: Mapping[str, Build] = {
     "backward_load": backward_load,
 }
 
-_METHOD_CAPABILITIES: Mapping[str, frozenset[Feature]] = {
-    "gt_active": frozenset(Feature),
-    "forward_load": WITHOUT_CAMPAIGN,
-    "backward_load": frozenset(Feature),
-}
-
 SOLVERS = tuple(
     SolverSpec(
         name=name,
         family="construction",
         factory=functools.partial(ConstructionSolver, name, build),
         deterministic=True,
-        capabilities=_METHOD_CAPABILITIES[name],
+        capabilities=frozenset(Feature),
     )
     for name, build in _METHODS.items()
 )

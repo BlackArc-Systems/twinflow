@@ -44,7 +44,6 @@ def problem_features(problem: Problem) -> frozenset[Feature]:
       `overlap_quantity`.
     - machine_state: a machine available only after `now`, or with a last setup (params or
       family) that can change the first setup.
-    - family_campaign: the problem sets `max_family_campaign`.
     """
     table = SetupTable.for_problem(problem)
     operations = [op for job in problem.jobs for op in job.operations if op.status.state != "done"]
@@ -58,8 +57,6 @@ def problem_features(problem: Problem) -> frozenset[Feature]:
         features |= _machine_features(machine, problem.now)
     if _uses_pool_calendar(problem, operations):
         features.add(Feature.CALENDARS)
-    if problem.max_family_campaign is not None:
-        features.add(Feature.FAMILY_CAMPAIGN)
     return frozenset(features)
 
 

@@ -74,7 +74,7 @@ from twinflow.scheduling.kernel.stats import InstanceStats, atcs_k
 from twinflow.scheduling.model import ObjectiveKind, ObjectiveSpec, Problem, Schedule, ScheduleIssue
 from twinflow.scheduling.objectives import JobOutcome, job_terms, primary_kind
 from twinflow.scheduling.registry import SolverSpec
-from twinflow.scheduling.seam import WITHOUT_CAMPAIGN, Feature, ParamValue, SolveContext
+from twinflow.scheduling.seam import Feature, ParamValue, SolveContext
 
 NAME = "five_phase"
 FLEXIBILITY_BETA = 0.5
@@ -488,8 +488,8 @@ class FivePhaseSolver:
 
     @property
     def capabilities(self) -> frozenset[Feature]:
-        """Every feature but the campaign limit, which the setup swaps can undo."""
-        return WITHOUT_CAMPAIGN
+        """Every feature: placement goes through the dispatch engine and the decoder."""
+        return frozenset(Feature)
 
     def solve(
         self,
@@ -554,7 +554,7 @@ SOLVERS = (
         family="decomposition",
         factory=FivePhaseSolver,
         deterministic=True,
-        capabilities=WITHOUT_CAMPAIGN,
+        capabilities=frozenset(Feature),
     ),
 )
 """Registry entry (D-069)."""

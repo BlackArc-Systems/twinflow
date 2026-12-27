@@ -52,7 +52,7 @@ from twinflow.scheduling.model import (
     SchedulingProfile,
 )
 from twinflow.scheduling.objectives import evaluate, primary_kind
-from twinflow.scheduling.seam import WITHOUT_CAMPAIGN, Feature, SolveContext
+from twinflow.scheduling.seam import Feature, SolveContext
 from twinflow.scheduling.setups import SetupTable
 from twinflow.scheduling.timeline import (
     Gate,
@@ -71,7 +71,7 @@ from twinflow.scheduling.timeline import (
 )
 
 NAME = "baseline"
-CAPABILITIES = WITHOUT_CAMPAIGN
+CAPABILITIES = frozenset(Feature)
 _SLACK = 1e-9
 """Float slack on the horizon bound; far below the verifier's 1e-6."""
 
@@ -425,7 +425,7 @@ class BaselineSolver:
 
     @property
     def capabilities(self) -> frozenset[Feature]:
-        """Every feature but the campaign limit, `restart` included (D-074)."""
+        """Every feature, `restart` included (D-074)."""
         return CAPABILITIES
 
     def solve(
