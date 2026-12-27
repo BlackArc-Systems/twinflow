@@ -36,7 +36,7 @@ from twinflow.extensions.race import (
     iter_episodes,
     stat,
 )
-from twinflow.extensions.stock_alerts import DEFAULT_ALERTS, StockAlertSettings
+from twinflow.extensions.stock_alerts import StockAlertSettings
 from twinflow.state.groups import GroupedView
 from twinflow.state.records import LEDGER_PARTS, Move, unflatten
 
@@ -625,7 +625,7 @@ def horizon_check(
     result: RaceResult,
     days: int | None = None,
     *,
-    alerts: StockAlertSettings = DEFAULT_ALERTS,
+    alerts: StockAlertSettings | None = None,
 ) -> dict[str, Any] | None:
     """Run only the pick and the baseline (their race settings) for `days` days (default:
     `alerts.long_check_days`), on the race's number of runs and seed, paired run by run
@@ -633,6 +633,7 @@ def horizon_check(
 
     None when the race is already that long, the pick is the baseline, or the engine sets
     its own horizon."""
+    alerts = alerts or project.config.alerts
     days = alerts.long_check_days if days is None else days
     ranked = result.ranking()
     if not ranked:
@@ -1008,14 +1009,15 @@ def race_view_model(
     project: Project | None = None,
     *,
     long_check: Mapping[str, Any] | None = None,
-    alerts: StockAlertSettings = DEFAULT_ALERTS,
+    alerts: StockAlertSettings | None = None,
 ) -> dict[str, Any]:
     """The race as decision-first JSON for the report page (T-269, REQ-228, REQ-229).
 
     `long_check` is the output of `horizon_check` (R23); it lands at `delta.long_check`
     and adds one sentence to the `late_gain` caution. `alerts` holds the thresholds for low
-    stock, touchy tuning and the cautions."""
+    stock, touchy tuning and the cautions; left out, they are the project's own."""
     project = project or result.project
+    alerts = alerts or project.config.alerts
     settings = result.settings
     ranked = result.ranking()
     horizon = _horizon(project, ranked)

@@ -20,6 +20,7 @@ import polars as pl
 
 from twinflow import __version__
 from twinflow.extensions.markov_view import leak_rows, markov_view, round_dollars
+from twinflow.extensions.project import read_config
 from twinflow.extensions.race import money_leaks
 from twinflow.state.groups import GroupedView, default_views
 from twinflow.state.markov import MarkovChain, estimate
@@ -100,21 +101,22 @@ def gather(run_dir: str | Path) -> Gathered:
 
 def facts_near(folder: Path) -> Facts:
     """Model facts from the `scenario.json` a run wrote beside its replication folders."""
-    views = default_views()
     for place in (folder, *folder.parents[:2]):
         found = place / SCENARIO_FILE
         if found.is_file():
-            return _facts_from(found, views)
-    return Facts(None, None, views)
+            return _facts_from(found)
+    return Facts(None, None, default_views())
 
 
-def _facts_from(file: Path, views: dict[str, GroupedView]) -> Facts:
+def _facts_from(file: Path) -> Facts:
     from twinflow.engines.step.model import parse_step_model
 
     try:
-        model = json.loads(file.read_text(encoding="utf-8")).get("model", {})
+        capsule = json.loads(file.read_text(encoding="utf-8"))
+        model, experiment = capsule.get("model", {}), capsule.get("experiment") or {}
+        views = default_views(read_config(experiment, file)[0].alerts)
     except (OSError, ValueError, AttributeError):
-        return Facts(None, None, views)
+        return Facts(None, None, default_views())
     if model.get("domain") != "make_to_stock":
         return Facts(None, None, views)
     parsed, _ = parse_step_model(model)
@@ -123,7 +125,7 @@ def _facts_from(file: Path, views: dict[str, GroupedView]) -> Facts:
     return Facts(
         {p.id: p.demand_rate for p in parsed.products},
         {p.id: p.family for p in parsed.products},
-        {**views, **parsed.views},
+        {**parsed.views, **views},
         parsed.line_id.replace("_", " "),
     )
 

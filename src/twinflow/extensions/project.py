@@ -48,9 +48,10 @@ from twinflow.extensions.loader import (
     Problem,
     load_project,
 )
+from twinflow.extensions.stock_alerts import DEFAULT_ALERTS, StockAlertSettings
 from twinflow.extensions.view import ModelFacts, PolicyState, policy_state
 from twinflow.scenario import ScenarioCapsule
-from twinflow.state.groups import GroupedView, parse_state_groups
+from twinflow.state.groups import GroupedView, default_views, parse_state_groups
 from twinflow.state.issues import did_you_mean
 from twinflow.state.markov import ChainCounter, MarkovChain, estimate
 from twinflow.state.records import Move, Snapshot
@@ -200,8 +201,60 @@ DEFAULTS: tuple[Setting, ...] = (
         "number",
         maximum=1.0,
     ),
+    Setting(
+        "experiment.alerts.low_cover_days",
+        DEFAULT_ALERTS.low_cover_days,
+        "Stock that lasts fewer days than this is low, in the reports and the family view.",
+        "number",
+        minimum=0.001,
+    ),
+    Setting(
+        "experiment.alerts.high_cover_days",
+        DEFAULT_ALERTS.high_cover_days,
+        "Stock that lasts at least this many days is high. It must be above low_cover_days.",
+        "number",
+        minimum=0.001,
+    ),
+    Setting(
+        "experiment.alerts.long_check_days",
+        DEFAULT_ALERTS.long_check_days,
+        "Days in the longer run that checks the race report's yearly gain.",
+        "whole",
+        minimum=1,
+    ),
+    Setting(
+        "experiment.alerts.touchy_spread",
+        DEFAULT_ALERTS.touchy_spread,
+        "A policy is touchy when its trial settings spread more than this share of the best "
+        "dollars.",
+        "number",
+    ),
+    Setting(
+        "experiment.alerts.late_gain_share",
+        DEFAULT_ALERTS.late_gain_share,
+        "The report warns when the pick is behind today's policy past this share of the run.",
+        "share",
+    ),
+    Setting(
+        "experiment.alerts.more_stock_ratio",
+        DEFAULT_ALERTS.more_stock_ratio,
+        "The report warns when the pick holds at least this many times today's stock.",
+        "number",
+    ),
+    Setting(
+        "experiment.alerts.runs_short_share",
+        DEFAULT_ALERTS.runs_short_share,
+        "The report warns when a family is out of stock on more than this share of days.",
+        "share",
+    ),
+    Setting(
+        "experiment.alerts.end_stock_ratio",
+        DEFAULT_ALERTS.end_stock_ratio,
+        "The report warns when the pick ends below this share of today's ending stock.",
+        "number",
+    ),
 )
-SECTIONS = ("race", "checker", "markov")  # experiment keys that hold named settings
+SECTIONS = ("race", "checker", "markov", "alerts")  # experiment keys that hold named settings
 
 # Experiment keys read elsewhere (the capsule, the adapter, the DES capture).
 OTHER_EXPERIMENT_KEYS = ("id", "replications", "seed", "policy", "state_capture")
@@ -276,6 +329,10 @@ class ProjectConfig:
     @property
     def markov(self) -> MarkovSettings:
         return MarkovSettings(**_section(self.values, "markov"))
+
+    @property
+    def alerts(self) -> StockAlertSettings:
+        return StockAlertSettings(**_section(self.values, "alerts"))
 
     @property
     def features(self) -> tuple[str, ...]:
@@ -384,7 +441,20 @@ def read_config(experiment: Mapping[str, Any], file: Path) -> tuple[ProjectConfi
         values[setting.key] = value
         if problem is not None:
             problems.append(problem)
+    problem = _cover_days_problem(values, file)
+    if problem is not None:
+        problems.append(problem)
     return ProjectConfig(MappingProxyType(values)), problems
+
+
+def _cover_days_problem(values: dict[str, Any], file: Path) -> Problem | None:
+    """Low days must be below high days; when not, both go back to their defaults."""
+    low, high = "experiment.alerts.low_cover_days", "experiment.alerts.high_cover_days"
+    if values[low] < values[high]:
+        return None
+    message = f"{low} is {values[low]:g}; it must be below {high}, which is {values[high]:g}."
+    values[low], values[high] = DEFAULT_ALERTS.low_cover_days, DEFAULT_ALERTS.high_cover_days
+    return _config_problem(file, low, message, "Lower it, or raise high_cover_days.")
 
 
 def _capsule_file(path: Path) -> Path | Problem:
@@ -566,11 +636,14 @@ class Project:
         notes: list[Problem] = []
         if domain == "custom":
             engine_ext, facts, actions = _custom(capsule, file, extensions, config.checker)
-            views, _ = parse_state_groups(capsule.model.get("state_groups"), facts.products)
+            views, _ = parse_state_groups(
+                capsule.model.get("state_groups"), facts.products, alerts=config.alerts
+            )
         else:
             model, model_problems = _model(capsule, file)
             notes = [p for p in model_problems if p.severity == "info"]
-            facts, actions, views = ModelFacts.from_step_model(model), (), dict(model.views)
+            facts, actions = ModelFacts.from_step_model(model), ()
+            views = {**model.views, **default_views(config.alerts)}  # no user view has these names
             actions = (*model.product_ids, IDLE)
         problems += _selection_problems(config, extensions, file, domain)
         problems += _view_clashes(views, extensions)

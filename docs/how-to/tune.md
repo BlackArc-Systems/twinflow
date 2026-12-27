@@ -34,6 +34,14 @@ experiment:
 | `experiment.markov.view` | `family` | The view the race's Markov maps and money leaks use. |
 | `experiment.markov.top_k` | `15` | How many of the most visited states a Markov map shows. |
 | `experiment.markov.min_prob` | `0.05` | Moves less likely than this are left off a Markov map. |
+| `experiment.alerts.low_cover_days` | `3.0` | Stock that lasts fewer days than this is low, in the reports and the family view. |
+| `experiment.alerts.high_cover_days` | `10.0` | Stock that lasts at least this many days is high. It must be above low_cover_days. |
+| `experiment.alerts.long_check_days` | `180` | Days in the longer run that checks the race report's yearly gain. |
+| `experiment.alerts.touchy_spread` | `0.25` | A policy is touchy when its trial settings spread more than this share of the best dollars. |
+| `experiment.alerts.late_gain_share` | `0.75` | The report warns when the pick is behind today's policy past this share of the run. |
+| `experiment.alerts.more_stock_ratio` | `1.5` | The report warns when the pick holds at least this many times today's stock. |
+| `experiment.alerts.runs_short_share` | `0.1` | The report warns when a family is out of stock on more than this share of days. |
+| `experiment.alerts.end_stock_ratio` | `0.7` | The report warns when the pick ends below this share of today's ending stock. |
 
 To change how a policy, reward, view, feature, demand or observation file works,
 copy the built-in file into the matching folder of your project and edit it. A file

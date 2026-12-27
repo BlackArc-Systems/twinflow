@@ -17,15 +17,15 @@ from pathlib import Path
 from typing import Any
 
 from twinflow.extensions.race import RaceResult
-from twinflow.extensions.stock_alerts import DEFAULT_ALERTS, StockAlertSettings
+from twinflow.extensions.stock_alerts import StockAlertSettings
 
 
 def race_report_model(
-    result: RaceResult, *, long_check: bool = True, alerts: StockAlertSettings = DEFAULT_ALERTS
+    result: RaceResult, *, long_check: bool = True, alerts: StockAlertSettings | None = None
 ) -> dict[str, Any]:
     """The race view model (TF-006 T-270). With `long_check`, the pick and the baseline also
-    run for `alerts.long_check_days` (180) so the yearly figure can be checked on the first
-    screen (owner decision 1)."""
+    run for `alerts.long_check_days` so the yearly figure can be checked on the first
+    screen (owner decision 1). `alerts` left out means the project's own."""
     from twinflow.extensions.report_model import horizon_check, race_view_model
 
     check = horizon_check(result.project, result, alerts=alerts) if long_check else None
@@ -38,7 +38,7 @@ def write_race_report(
     *,
     long_check: bool = True,
     model: dict[str, Any] | None = None,
-    alerts: StockAlertSettings = DEFAULT_ALERTS,
+    alerts: StockAlertSettings | None = None,
 ) -> Path:
     """Write the race as the decision view (B-14): `race.html` next to `race.json`.
     Pass `model` when it is already built (`alerts` is then unused: the model has it), so the

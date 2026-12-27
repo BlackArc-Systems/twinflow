@@ -709,11 +709,12 @@ def cover_levels(
 
 
 def inventory_grid(
-    project: Project, moves: Sequence[Move], alerts: StockAlertSettings = DEFAULT_ALERTS
+    project: Project, moves: Sequence[Move], alerts: StockAlertSettings | None = None
 ) -> go.Figure:
     """One run, two heatmaps: days of cover by product by day (capped at 30), and the same
     as low / medium / high; dashed lines mark the days the press changed product (RL repo
-    `plot_inventory_grid`). `moves` is one run, in day order."""
+    `plot_inventory_grid`). `moves` is one run, in day order; `alerts` left out means
+    the project's own."""
     products = list(project.facts.products)
     rates = np.array([project.facts.demand_rate[p] for p in products], dtype=float)
     stock = np.array([[m.before.stock[p] for m in moves] for p in products], dtype=float)
@@ -734,7 +735,7 @@ def inventory_grid(
     )
     fig.add_trace(
         go.Heatmap(
-            z=cover_levels(cover, alerts),
+            z=cover_levels(cover, alerts or project.config.alerts),
             x=days,
             y=products,
             zmin=0,
