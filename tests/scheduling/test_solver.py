@@ -235,6 +235,10 @@ SINGLE_FEATURE_PROBLEMS: dict[Feature, tuple[Problem, frozenset[Feature]]] = {
         _problem(machines=(_machine(state={"available_from": 5.0}),)),
         frozenset({Feature.MACHINE_STATE}),
     ),
+    Feature.FAMILY_CAMPAIGN: (
+        _problem(max_family_campaign=2),
+        frozenset({Feature.FAMILY_CAMPAIGN}),
+    ),
 }
 
 

@@ -57,6 +57,13 @@ last op finishes), ahead of the conflict set; followers that do not qualify stay
 pool. A placed follower is i's new last op, so a chain continues decision by decision.
 Followers are ordinary placements, so the sequences still decode to the engine's schedule.
 
+**Campaign limit** (`Problem.max_family_campaign` = N): when the last N ops placed on the
+deciding machine share one setup family, the conflict set keeps only its ops of another
+family (or of none) that can start there no later than the campaign could go on, so a break
+never idles the machine. With no such op the set is unchanged and the campaign goes on. An op
+without a family never counts and ends the run; an in-progress op counts. Work finished
+before `now` is not known to the engine and does not count. `gt_branch` applies the same rule.
+
 Per decision the engine touches only the deciding machine's candidates: ready ops are kept
 per machine incrementally, `t_i` and the completion bound are cached per machine and
 recomputed only for machines a placement can affect.
@@ -480,6 +487,38 @@ class DispatchState:
         _, found = self._find_slot(p, m, gap_insertion)
         return None if isinstance(found, ScheduleIssue) else found.end
 
+    def _trial_start(self, p: int, m: int) -> float:
+        """The start `place(p, m)` would give, without placing; inf when no slot exists."""
+        _, found = self._find_slot(p, m, gap_insertion=False)
+        return _INF if isinstance(found, ScheduleIssue) else found.start
+
+    def within_campaign_limit(self, m: int, conflict: list[int]) -> list[int]:
+        """`conflict`, or only its ops that end a full campaign on `m` (module docstring)."""
+        family = self._full_campaign(m)
+        if family is None:
+            return conflict
+        ops = self.static.index.ops
+        same = [p for p in conflict if ops[p].setup_family == family]
+        others = [p for p in conflict if ops[p].setup_family != family]
+        if not same or not others:
+            return conflict
+        goes_on = min(self._trial_start(p, m) for p in same)
+        breaks = [p for p in others if self._trial_start(p, m) <= goes_on + _EPS]
+        return breaks or conflict
+
+    def campaign_is_full(self, m: int) -> bool:
+        """Whether the last N ops on `m` share one setup family, N the campaign limit."""
+        return self._full_campaign(m) is not None
+
+    def _full_campaign(self, m: int) -> str | None:
+        """The family of the last N ops on `m` when all N share it, N the campaign limit."""
+        index = self.static.index
+        limit = index.max_family_campaign
+        if limit is None or len(self._sequences[m]) < limit:
+            return None
+        families = {index.ops[p].setup_family for p in self._sequences[m][-limit:]}
+        return families.pop() if len(families) == 1 else None
+
     def _find_slot(
         self, p: int, m: int, gap_insertion: bool
     ) -> tuple[SlotRequest, Slot | ScheduleIssue]:
@@ -647,7 +686,7 @@ def _conflict_set(state: DispatchState) -> tuple[int, float, list[int]] | None:
         for p in state.candidates(m)
         if p == argmin or (state.estimated_start(p, m) < t_star and state.admits(p, m))
     ]
-    return m, t_star, conflict
+    return m, t_star, state.within_campaign_limit(m, conflict)
 
 
 def gt_branch(state: DispatchState) -> tuple[tuple[str, str], ...]:
@@ -738,7 +777,7 @@ class DispatchEngine:
         conflict = [
             p for p, est in state.candidates(m).items() if est <= t + _EPS and state.admits(p, m)
         ]
-        return m, t, conflict
+        return m, t, state.within_campaign_limit(m, conflict)
 
     def _active(self, state: DispatchState) -> tuple[int, float, list[int]] | None:
         found = _conflict_set(state)
@@ -752,7 +791,7 @@ class DispatchEngine:
         self, state: DispatchState, m: int, t: float, conflict: list[int]
     ) -> ScheduleIssue | None:
         """Place the best op of `conflict` that fits on `m`; the first issue when none does."""
-        if self._follow(state, m):
+        if self._follow(state, m, conflict):
             return None
         first_issue: ScheduleIssue | None = None
         for p in self._ordered(state, m, t, conflict):
@@ -762,17 +801,23 @@ class DispatchEngine:
             first_issue = first_issue or issue
         return first_issue
 
-    def _follow(self, state: DispatchState, m: int) -> bool:
-        """Place the first follower of `m`'s last op whose gate is met (module docstring)."""
+    def _follow(self, state: DispatchState, m: int, conflict: list[int]) -> bool:
+        """Place the first follower of `m`'s last op whose gate is met (module docstring).
+
+        At a full campaign only a follower in `conflict` qualifies, so a chain keeps the limit.
+        """
         last = state.last_pos(m)
         if self._followers is None or last == _NONE:
             return False
         index = self._static.index
         machine_id = index.machines[m].id
         free = state.free_time(machine_id)
+        limited = state.campaign_is_full(m)
         for follower in self._followers(state, index.op_ids[last], machine_id):
             q = index.pos[follower]
             est = state.candidates(m).get(q)
+            if limited and q not in conflict:
+                continue
             if est is None or est > free + _EPS or not state.keeps_pinned_windows(q, m):
                 continue
             if state.place(q, m) is None:

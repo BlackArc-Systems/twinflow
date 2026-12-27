@@ -42,6 +42,12 @@ class Feature(StrEnum):
     IN_PROGRESS = "in_progress"
     MACHINE_STATE = "machine_state"
     UNATTENDED = "unattended"
+    FAMILY_CAMPAIGN = "family_campaign"
+
+
+WITHOUT_CAMPAIGN = frozenset(Feature) - {Feature.FAMILY_CAMPAIGN}
+"""Capabilities of a solver that keeps every rule but `Problem.max_family_campaign`: it
+moves or places operations outside the dispatch engine, which can undo a campaign break."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -119,7 +119,7 @@ def test_capabilities_are_every_feature() -> None:
     solver = BaselineSolver()
 
     assert solver.name == "baseline"
-    assert solver.capabilities == frozenset(Feature)
+    assert solver.capabilities == frozenset(Feature) - {Feature.FAMILY_CAMPAIGN}
 
 
 def test_restart_machine_is_scheduled_with_a_warmup_by_the_default_solver() -> None:

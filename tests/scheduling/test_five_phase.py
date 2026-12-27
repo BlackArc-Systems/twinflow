@@ -199,9 +199,9 @@ def test_five_phase_is_registered_as_a_deterministic_decomposition_with_every_fe
     assert entry is not None, [info.name for info in available()]
     assert entry.family == "decomposition"
     assert entry.deterministic is True
-    assert entry.capabilities == frozenset(Feature)
+    assert entry.capabilities == frozenset(Feature) - {Feature.FAMILY_CAMPAIGN}
     assert entry.module == "twinflow.scheduling.algorithms.five_phase"
-    assert get_solver(NAME).capabilities == frozenset(Feature)
+    assert get_solver(NAME).capabilities == frozenset(Feature) - {Feature.FAMILY_CAMPAIGN}
 
 
 # --- phase 1: bottleneck ---------------------------------------------------------------------

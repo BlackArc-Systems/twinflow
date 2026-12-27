@@ -585,7 +585,12 @@ class SchedulingProfile(_Contract):
 
 
 class Problem(_Contract):
-    """The shop at `now`: jobs, machines, work centers, calendars, operator pools, setups."""
+    """The shop at `now`: jobs, machines, work centers, calendars, operator pools, setups.
+
+    `max_family_campaign` limits how many operations of one `setup_family` a machine runs in
+    a row: after that many, the next one is from another family when one could start there at
+    that decision point, otherwise the campaign goes on. None means no limit.
+    """
 
     id: Id
     now: float = 0.0
@@ -596,6 +601,7 @@ class Problem(_Contract):
     calendars: tuple[Calendar, ...] = Field(default=(), max_length=MAX_MACHINES)
     operator_pools: tuple[OperatorPool, ...] = Field(default=(), max_length=MAX_MACHINES)
     setup_functions: tuple[SetupFunction, ...] = Field(default=(), max_length=MAX_MACHINES)
+    max_family_campaign: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _within_total_size_bounds(self) -> Self:

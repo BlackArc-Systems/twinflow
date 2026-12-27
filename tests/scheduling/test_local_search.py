@@ -223,11 +223,11 @@ def test_tabu_and_sa_are_registered_improvement_methods_with_every_feature(
     entry = info[name]
     assert entry.family == "improvement"
     assert entry.deterministic is deterministic
-    assert entry.capabilities == frozenset(Feature)
+    assert entry.capabilities == frozenset(Feature) - {Feature.FAMILY_CAMPAIGN}
     assert entry.module == "twinflow.scheduling.algorithms.local_search"
     solver = get_solver(name)
     assert solver.name == name
-    assert solver.capabilities == frozenset(Feature)
+    assert solver.capabilities == frozenset(Feature) - {Feature.FAMILY_CAMPAIGN}
 
 
 # --- tabu: Pinedo Example 14.3.4 (REQ-108) ---------------------------------------------------

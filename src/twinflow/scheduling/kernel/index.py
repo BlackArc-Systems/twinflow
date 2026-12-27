@@ -108,6 +108,7 @@ class OpData:
     in_progress: InProgress | None
     remaining_shortest_run: float
     local_due: float | None
+    setup_family: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +164,7 @@ class ProblemIndex:
     center_machines: Mapping[str, tuple[str, ...]]
     pools: Mapping[str, PoolData]
     setups: SetupTable
+    max_family_campaign: int | None = None
 
     @classmethod
     def build(cls, problem: Problem, phi: float = DEFAULT_PHI) -> ProblemIndex:
@@ -196,6 +198,7 @@ class ProblemIndex:
                 for pool in problem.operator_pools
             },
             setups=SetupTable.for_problem(problem),
+            max_family_campaign=problem.max_family_campaign,
         )
 
     def op(self, op_id: str) -> OpData:
@@ -339,6 +342,7 @@ def _op_data(
         ),
         remaining_shortest_run=remaining,
         local_due=None if job.due is None else job.due - phi * remaining,
+        setup_family=operation.setup_family,
     )
 
 

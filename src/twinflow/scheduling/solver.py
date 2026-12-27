@@ -139,10 +139,18 @@ def solve_prepared(
 def check_schedule(prepared: Prepared, schedule: Schedule) -> SolveResult:
     """Verify and evaluate a schedule built outside a solver (Pareto search points).
 
+    A schedule cannot show whether a longer campaign was allowed (`max_family_campaign`
+    depends on what could start at each decision), and nothing says what built this one, so
+    with that limit set it is refused like a solver without the feature.
+
     Raises ValueError for a refused request: it has no compiled problem to check against.
     """
     if prepared.compiled is None or prepared.issues:
         raise ValueError("a refused request has no compiled problem to check a schedule on")
+    if Feature.FAMILY_CAMPAIGN in prepared.features:
+        message = f"{schedule.solver} does not support feature {Feature.FAMILY_CAMPAIGN.value}"
+        issue = ScheduleIssue(code="unsupported_feature", path=PROBLEM_PATH, message=message)
+        return _result(schedule, prepared.compiled, prepared.features, issues=(issue,))
     return _checked(prepared.request, prepared.compiled, prepared.features, schedule)
 
 

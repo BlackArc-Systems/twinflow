@@ -1496,7 +1496,7 @@
     },
     "Problem": {
       "additionalProperties": false,
-      "description": "The shop at `now`: jobs, machines, work centers, calendars, operator pools, setups.",
+      "description": "The shop at `now`: jobs, machines, work centers, calendars, operator pools, setups.\n\n`max_family_campaign` limits how many operations of one `setup_family` a machine runs in\na row: after that many, the next one is from another family when one could start there at\nthat decision point, otherwise the campaign goes on. None means no limit.",
       "properties": {
         "calendars": {
           "default": [],
@@ -1540,6 +1540,19 @@
           "maxItems": 10000,
           "title": "Machines",
           "type": "array"
+        },
+        "max_family_campaign": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Family Campaign"
         },
         "now": {
           "default": 0.0,

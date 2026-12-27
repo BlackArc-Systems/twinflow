@@ -76,7 +76,7 @@ from twinflow.scheduling.kernel.stats import InstanceStats
 from twinflow.scheduling.model import ObjectiveSpec, Problem, Schedule, ScheduleIssue
 from twinflow.scheduling.objectives import primary_kind
 from twinflow.scheduling.registry import SolverSpec
-from twinflow.scheduling.seam import Feature, ParamValue, SolveContext
+from twinflow.scheduling.seam import WITHOUT_CAMPAIGN, Feature, ParamValue, SolveContext
 
 if TYPE_CHECKING:
     from twinflow.scheduling.algorithms.sb_subproblems import CenterResult, DelayedPrecedence
@@ -560,8 +560,8 @@ class ShiftingBottleneckSolver:
 
     @property
     def capabilities(self) -> frozenset[Feature]:
-        """Every feature: the decoder places the final plan."""
-        return frozenset(Feature)
+        """Every feature but the campaign limit: the decoder places the final plan."""
+        return WITHOUT_CAMPAIGN
 
     def solve(
         self,
@@ -617,7 +617,7 @@ SOLVERS = tuple(
         family="decomposition",
         factory=functools.partial(ShiftingBottleneckSolver, name, mode),
         deterministic=True,
-        capabilities=frozenset(Feature),
+        capabilities=WITHOUT_CAMPAIGN,
     )
     for name, mode in _MODES.items()
 )
