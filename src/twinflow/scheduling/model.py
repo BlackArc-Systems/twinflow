@@ -161,7 +161,11 @@ class Operation(_Contract):
 
 
 class Job(_Contract):
-    """A customer order made of operations; its effective weight comes from its class."""
+    """A customer order made of operations; its effective weight comes from its class.
+
+    `release` is the earliest start. `released_at` is when the order was released, often before
+    `now`: only the `fifo` rule reads it (None: `fifo` reads `release`), and it moves no start.
+    """
 
     id: Id
     customer: Text | None = None
@@ -173,6 +177,8 @@ class Job(_Contract):
     status: Literal["open", "held", "done"] = "open"
     sales_order_refs: tuple[Id, ...] = ()
     operations: tuple[Operation, ...] = Field(max_length=MAX_OPERATIONS)
+    # Left out of a dump at its default, so digests stored before it existed still match.
+    released_at: float | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 # --- resources ------------------------------------------------------------------------------
@@ -326,13 +332,18 @@ class FamilyMatrixEntry(_Contract):
 
 
 class SetupFunction(_Contract):
-    """A closed set of typed setup terms, never an expression (D-064, REQ-084)."""
+    """A closed set of typed setup terms, never an expression (D-064, REQ-084).
+
+    `whole_seconds` rounds each setup up to a whole second (`setups.round_up_seconds`).
+    """
 
     id: Id
     terms: tuple[SetupTerm, ...]
     combine: Literal["sum", "max"] = "sum"
     family_matrix: tuple[FamilyMatrixEntry, ...] = ()
     default_seconds: NonNegFloat = 0.0
+    # Left out of a dump at its default, so digests stored before it existed still match.
+    whole_seconds: StrictBool = Field(default=False, exclude_if=lambda value: value is False)
 
 
 # --- overrides (D-066: compiled into the core model before any solver runs) ---------------
@@ -701,10 +712,22 @@ class Relaxation(_Contract):
     reason: Text
 
 
+class MovedForward(_Contract):
+    """A job `latest_finish` planned forward because its due date asked for too early a start.
+
+    `needed_start` is that start (negative: before `now` 0). None when the calendars do not
+    reach that far back.
+    """
+
+    job_id: Id
+    needed_start: float | None
+
+
 class Schedule(_Contract):
     """A solver's answer with its status, primary value and bound.
 
     `relaxations` lists the due dates a reactive repair postponed (empty otherwise).
+    `moved_forward` lists the jobs a backward plan could not place late enough.
     `budget_enforced` is true when the solver ran and stops at its time budget; a refusal
     before solving, a solver error or a solver that does not claim it leaves it false.
     """
@@ -719,6 +742,8 @@ class Schedule(_Contract):
     atcs_runs: tuple[AtcsRun, ...] = ()
     relaxations: tuple[Relaxation, ...] = ()
     budget_enforced: bool = False
+    # Left out of a dump at its default, so digests stored before it existed still match.
+    moved_forward: tuple[MovedForward, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class CompiledProblem(_Contract):

@@ -51,7 +51,8 @@ float or a tuple of floats (compared lexicographically; higher first), with an o
 
 **Tie break** (`tie_break`): equal rule indexes go by op id (`op_id`, the default), earliest
 job due (`due`, no due last), earliest material release (`release`) or largest job weight
-(`weight`); op id settles what remains.
+(`weight`); op id settles what remains, read as text or with its digits as numbers
+(`id_order`, see `scheduling.kernel.id_order`).
 
 **Followers** (ATCS macro jobs, Pinedo p.93, p.448): a rule may also define
 `followers(state, op_id, machine_id) -> Sequence[str]`. When machine i decides next, the
@@ -88,6 +89,7 @@ from twinflow.scheduling.kernel.decode import (
     machine_timeline,
     unplaceable_issue,
 )
+from twinflow.scheduling.kernel.id_order import IdKey, IdOrder, id_key, id_order_param
 from twinflow.scheduling.kernel.index import OpData, OpOption, ProblemIndex
 from twinflow.scheduling.kernel.score import fast_values
 from twinflow.scheduling.model import ObjectiveSpec, Problem, Schedule, ScheduleIssue
@@ -98,6 +100,7 @@ from twinflow.scheduling.timeline import (
     Gate,
     MachineTimeline,
     Placed,
+    PoolNeed,
     PoolTimeline,
     Slot,
     SlotCheck,
@@ -182,7 +185,7 @@ class _Static:
         return self.calendars[key]
 
 
-def _ranks(ids: Sequence[str]) -> tuple[int, ...]:
+def _ranks(ids: Sequence[str] | Sequence[IdKey]) -> tuple[int, ...]:
     """Per position, the rank of its id in sorted order."""
     order = sorted(range(len(ids)), key=lambda p: ids[p])
     ranks = [0] * len(ids)
@@ -581,6 +584,16 @@ class DispatchState:
         placed = self._placed[self.static.index.pos[op_id]]
         return None if placed is None else placed.end
 
+    def hold_crew(self, needs: Sequence[PoolNeed], start: float, end: float) -> None:
+        """Take operators for work on `[start, end)` that this state does not place itself."""
+        slot = Slot(start=start, setup_end=start, end=end, setup_seconds=0.0)
+        hold_operators(slot, needs, self._pools)
+
+    def placement(self, p: int) -> tuple[int, Placed] | None:
+        """(machine position, times) of the op at position `p`; None while it is unplaced."""
+        placed = self._placed[p]
+        return None if placed is None else (self._choice[p], placed)
+
     def _choice_by_id(self) -> dict[str, str]:
         index = self.static.index
         return {index.op_ids[p]: index.machines[m].id for p, m in enumerate(self._choice) if m >= 0}
@@ -722,9 +735,10 @@ def tie_break_param(params: Mapping[str, ParamValue]) -> TieBreak:
     raise ValueError(f"tie_break must be one of {', '.join(TIE_BREAKS)}")
 
 
-def _tie_rank(static: _Static, tie_break: TieBreak) -> tuple[int, ...]:
+def _tie_rank(static: _Static, tie_break: TieBreak, id_order: IdOrder) -> tuple[int, ...]:
     """Per op position, its rank among equal priorities (module docstring)."""
     index = static.index
+    id_rank = _ranks([id_key(op_id, id_order) for op_id in index.op_ids])
 
     def key(p: int) -> tuple[float, int]:
         job = index.jobs[index.ops[p].job_pos]
@@ -734,7 +748,7 @@ def _tie_rank(static: _Static, tie_break: TieBreak) -> tuple[int, ...]:
             "release": index.ops[p].release,
             "weight": -job.weight,
         }
-        return values[tie_break], static.op_rank[p]
+        return values[tie_break], id_rank[p]
 
     ranks = [0] * len(index.ops)
     for rank, p in enumerate(sorted(range(len(index.ops)), key=key)):
@@ -755,11 +769,12 @@ class DispatchEngine:
         mode: Mode = "nondelay",
         policy: MachinePolicy | None = None,
         tie_break: TieBreak = "op_id",
+        id_order: IdOrder = "text",
     ) -> None:
         if mode not in ("nondelay", "active"):
             raise ValueError(f"unknown dispatch mode {mode!r}")
         self._static = _Static.build(index)
-        self._tie_rank = _tie_rank(self._static, tie_break)
+        self._tie_rank = _tie_rank(self._static, tie_break, id_order)
         self._rule = rule
         self._mode = mode
         self._policy: MachinePolicy = policy or PreferredUnlessLate()
@@ -779,6 +794,19 @@ class DispatchEngine:
         self, state: DispatchState, deadline: float | None = None
     ) -> Dispatched | ScheduleIssue:
         """Dispatch the rest of `state` (mutated in place), then decode (rollouts, beam)."""
+        issue = self.dispatch(state, deadline)
+        if issue is not None:
+            return issue
+        if deadline is not None and time.monotonic() > deadline:
+            return _issue("time_limit", "budget_seconds", "dispatch ran out of time")
+        choice, sequences = state.plan()
+        decoded = decode(self._static.index, choice, sequences)
+        if isinstance(decoded, ScheduleIssue):
+            return decoded
+        return Dispatched(choice=choice, sequences=sequences, decoded=decoded)
+
+    def dispatch(self, state: DispatchState, deadline: float | None = None) -> ScheduleIssue | None:
+        """Place every op left in `state` (mutated in place), without the decode."""
         if state.issue is not None:
             return state.issue
         while not state.done:
@@ -787,13 +815,7 @@ class DispatchEngine:
             issue = self._step(state)
             if issue is not None:
                 return issue
-        if deadline is not None and time.monotonic() > deadline:
-            return _issue("time_limit", "budget_seconds", "dispatch ran out of time")
-        choice, sequences = state.plan()
-        decoded = decode(self._static.index, choice, sequences)
-        if isinstance(decoded, ScheduleIssue):
-            return decoded
-        return Dispatched(choice=choice, sequences=sequences, decoded=decoded)
+        return None
 
     def _step(self, state: DispatchState) -> ScheduleIssue | None:
         decision = self._nondelay(state) if self._mode == "nondelay" else self._active(state)
@@ -888,13 +910,14 @@ class DispatchSolver:
 
     `rule_factory` builds a fresh rule per solve (rules may keep prepared tables). Returns
     FEASIBLE with the primary objective, or UNKNOWN with the engine's or decoder's issue.
-    Param `tie_break` (`SolveContext.params`): one of `TIE_BREAKS`; any other value gives
-    UNKNOWN with `invalid_method_param`.
+    Params (`SolveContext.params`): `tie_break`, one of `TIE_BREAKS`, and `id_order`, one of
+    `ID_ORDERS`; any other value gives UNKNOWN with `invalid_method_param`.
     """
 
     enforces_budget: ClassVar[bool] = True
     honors_family_campaign: ClassVar[bool] = True
     accepts_tie_break: ClassVar[bool] = True
+    accepts_id_order: ClassVar[bool] = True
 
     __slots__ = ("_mode", "_name", "_rule_factory")
 
@@ -927,11 +950,14 @@ class DispatchSolver:
         index = ProblemIndex.build(problem)
         try:
             tie_break = tie_break_param(context.params)
+            id_order = id_order_param(context.params)
         except ValueError as error:
             path = f"profile.method_params.{self._name}"
             issue = _issue("invalid_method_param", path, str(error))
             return dispatched_schedule(self._name, issue, index, objective, context, started)
-        engine = DispatchEngine(index, self._rule_factory(), mode=self._mode, tie_break=tie_break)
+        engine = DispatchEngine(
+            index, self._rule_factory(), mode=self._mode, tie_break=tie_break, id_order=id_order
+        )
         return dispatch_schedule(self._name, engine, index, objective, context, started)
 
 

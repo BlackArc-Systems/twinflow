@@ -201,6 +201,14 @@ def accepts_tie_break(name: str) -> bool:
     return _declares(name, seam.accepts_tie_break)
 
 
+def accepts_id_order(name: str) -> bool:
+    """Whether the solver `name` reads the `id_order` method param.
+
+    False too when its optional dependency is absent. `UnknownSolverError` for an unknown name.
+    """
+    return _declares(name, seam.accepts_id_order)
+
+
 def _declares(name: str, flag: Callable[[Solver], bool]) -> bool:
     try:
         return flag(get(name))

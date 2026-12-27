@@ -14,16 +14,42 @@ from twinflow.scheduling.drum import DRUM_SHARE, solve_with_drum
 from twinflow.scheduling.explain import (
     JobLateness,
     JobLink,
+    KnownDelay,
+    LateCause,
+    LateCauseName,
     LateFacts,
     OperationFacts,
     OrderFacts,
     Wait,
     WaitCause,
+    late_causes,
     late_facts,
     late_jobs,
     order_facts,
 )
 from twinflow.scheduling.features import problem_features
+from twinflow.scheduling.flow_control.buffers import (
+    BufferRatioMissing,
+    BufferSettings,
+    BufferStatus,
+    FlowJob,
+    FlowStep,
+    Zone,
+    buffer_size,
+    buffer_status,
+    threat_level,
+    work_left,
+    work_time,
+    zone,
+)
+from twinflow.scheduling.flow_control.readiness import (
+    FinishedJob,
+    Readiness,
+    StepActual,
+    StepData,
+    readiness_report,
+)
+from twinflow.scheduling.kernel.id_order import IdOrder, id_key
 from twinflow.scheduling.learning.ktable import KTable, as_k_lookup
 from twinflow.scheduling.model import (
     SCHEMA_VERSION,
@@ -53,6 +79,7 @@ from twinflow.scheduling.model import (
     MenuEntry,
     MethodParams,
     MismatchTerm,
+    MovedForward,
     ObjectiveKind,
     ObjectiveSpec,
     Operation,
@@ -96,13 +123,14 @@ from twinflow.scheduling.portfolio.api import (
 )
 from twinflow.scheduling.profile import default_profile, load_profile
 from twinflow.scheduling.registry import UnknownSolverError
+from twinflow.scheduling.registry import accepts_id_order as solver_accepts_id_order
 from twinflow.scheduling.registry import accepts_tie_break as solver_accepts_tie_break
 from twinflow.scheduling.registry import available as available_solvers
 from twinflow.scheduling.registry import get as get_solver
 from twinflow.scheduling.registry import honors_family_campaign as solver_honors_family_campaign
 from twinflow.scheduling.registry import is_registered as is_registered_solver
 from twinflow.scheduling.seam import Feature, SolveContext, Solver
-from twinflow.scheduling.setups import SetupTable
+from twinflow.scheduling.setups import SetupTable, round_up_seconds
 from twinflow.scheduling.solver import solve
 from twinflow.scheduling.stability import churn_percent
 from twinflow.scheduling.validator import parse_request, validate
@@ -116,6 +144,9 @@ __all__ = [
     "Assignment",
     "BaselineSolver",
     "BatchCapacity",
+    "BufferRatioMissing",
+    "BufferSettings",
+    "BufferStatus",
     "Calendar",
     "Candidate",
     "CompiledProblem",
@@ -125,14 +156,21 @@ __all__ = [
     "ExpediteOverride",
     "FamilyMatrixEntry",
     "Feature",
+    "FinishedJob",
+    "FlowJob",
+    "FlowStep",
     "FrozenZone",
     "HoldOverride",
     "Id",
+    "IdOrder",
     "Interval",
     "Job",
     "JobLateness",
     "JobLink",
     "KTable",
+    "KnownDelay",
+    "LateCause",
+    "LateCauseName",
     "LateFacts",
     "Lexicographic",
     "LexicographicLevel",
@@ -144,6 +182,7 @@ __all__ = [
     "MenuEntry",
     "MethodParams",
     "MismatchTerm",
+    "MovedForward",
     "ObjectiveKind",
     "ObjectiveSpec",
     "Operation",
@@ -164,6 +203,7 @@ __all__ = [
     "PriorityOverride",
     "Problem",
     "ProcessingOption",
+    "Readiness",
     "RestartRule",
     "Schedule",
     "ScheduleIssue",
@@ -175,6 +215,8 @@ __all__ = [
     "SolveResult",
     "Solver",
     "SplitOverride",
+    "StepActual",
+    "StepData",
     "UnknownSolverError",
     "VerificationResult",
     "Wait",
@@ -183,16 +225,21 @@ __all__ = [
     "WeightedSum",
     "WeightedTerm",
     "WorkCenter",
+    "Zone",
     "apply_overrides",
     "as_k_lookup",
     "available_solvers",
+    "buffer_size",
+    "buffer_status",
     "churn_percent",
     "default_profile",
     "evaluate",
     "get_pareto_menu",
     "get_solver",
+    "id_key",
     "insert_rush_order",
     "is_registered_solver",
+    "late_causes",
     "late_facts",
     "late_jobs",
     "load_profile",
@@ -201,13 +248,20 @@ __all__ = [
     "primary_kind",
     "problem_features",
     "rank",
+    "readiness_report",
     "request_json_schema",
     "resolve_with_overrides",
+    "round_up_seconds",
     "solve",
     "solve_portfolio",
     "solve_with_drum",
+    "solver_accepts_id_order",
     "solver_accepts_tie_break",
     "solver_honors_family_campaign",
+    "threat_level",
     "validate",
     "verify",
+    "work_left",
+    "work_time",
+    "zone",
 ]

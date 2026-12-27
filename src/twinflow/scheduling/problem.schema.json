@@ -415,7 +415,7 @@
     },
     "Job": {
       "additionalProperties": false,
-      "description": "A customer order made of operations; its effective weight comes from its class.",
+      "description": "A customer order made of operations; its effective weight comes from its class.\n\n`release` is the earliest start. `released_at` is when the order was released, often before\n`now`: only the `fifo` rule reads it (None: `fifo` reads `release`), and it moves no start.",
       "properties": {
         "customer": {
           "anyOf": [
@@ -473,6 +473,18 @@
           "default": 0.0,
           "title": "Release",
           "type": "number"
+        },
+        "released_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Released At"
         },
         "sales_order_refs": {
           "default": [],
@@ -1862,7 +1874,7 @@
     },
     "SetupFunction": {
       "additionalProperties": false,
-      "description": "A closed set of typed setup terms, never an expression (D-064, REQ-084).",
+      "description": "A closed set of typed setup terms, never an expression (D-064, REQ-084).\n\n`whole_seconds` rounds each setup up to a whole second (`setups.round_up_seconds`).",
       "properties": {
         "combine": {
           "default": "sum",
@@ -1913,6 +1925,11 @@
           },
           "title": "Terms",
           "type": "array"
+        },
+        "whole_seconds": {
+          "default": false,
+          "title": "Whole Seconds",
+          "type": "boolean"
         }
       },
       "required": [

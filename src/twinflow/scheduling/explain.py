@@ -31,6 +31,12 @@ What is left is tested on calendars and crews, the rest of the plan staying wher
 that starts at `now` or was already running. With a detached setup the bounds hold for the
 end of the setup, so the start may come earlier by the setup's length.
 
+**late_causes** names the record behind each wait of `late_facts`. The problem holds only sums:
+a release is the latest of the release date, the material and the vendor time before the first
+step, and a lag is move, vendor and queue time. The caller gives the parts as `KnownDelay`s.
+What they leave of a lag is `queue`; what they leave of a release is `unexplained`. Without
+delays (None, not recorded) both kinds of wait are `unexplained`, never a guess.
+
 **late_jobs** lists the jobs that finish after their due date, without the chains.
 
 **order_facts** describes two operations on one machine, the one that ran first first.
@@ -40,7 +46,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, TypeAlias
 
 from twinflow.scheduling.calendar_math import (
@@ -68,6 +74,19 @@ WaitCause: TypeAlias = Literal[
     "machine_busy",
     "calendar_closed",
     "operators",
+    "pin",
+    "unexplained",
+]
+
+LateCauseName: TypeAlias = Literal[
+    "job_ahead",
+    "machine_not_free",
+    "calendar",
+    "material",
+    "release",
+    "vendor",
+    "queue",
+    "crew",
     "pin",
     "unexplained",
 ]
@@ -139,6 +158,41 @@ class LateFacts:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class KnownDelay:
+    """One part of a job's release or of a lag, with the record behind it.
+
+    It covers `after` to `until`, in seconds from the end of `from_operation_id`, or from `now`
+    when that is None. Only a vendor between two steps has one: the step before it on its path.
+    `operation_id` is the step that waits, None for a vendor after the last step. Of two parts
+    over the same time, the first one given takes it.
+    """
+
+    job_id: str
+    operation_id: str | None
+    cause: Literal["release", "material", "vendor", "queue"]
+    record: str
+    until: float
+    after: float = 0.0
+    from_operation_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LateCause:
+    """Seconds one record kept a job waiting.
+
+    `record` is a job, machine, center, pool, vendor or purchase order, by `cause`; None when
+    there is none to name. `link` and `wait` are the facts it came from, None for a vendor
+    after the last step.
+    """
+
+    cause: LateCauseName
+    record: str | None
+    seconds: float
+    link: JobLink | None = None
+    wait: Wait | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class OperationFacts:
     """One operation as `order_facts` compares it.
 
@@ -199,6 +253,28 @@ def late_facts(problem: CompiledProblem, schedule: Schedule, job_id: str) -> Lat
         seconds_late=_seconds_late(job.due, last.end),
         chain=tuple(chain),
     )
+
+
+def late_causes(
+    problem: CompiledProblem, facts: LateFacts, delays: Sequence[KnownDelay] | None
+) -> tuple[LateCause, ...]:
+    """The waits of `facts` by record, from the last step back (module docstring)."""
+    index = ProblemIndex.build(problem.problem)
+    own = [delay for delay in delays or () if delay.job_id == facts.job_id]
+    causes = [
+        LateCause(cause=delay.cause, record=delay.record, seconds=delay.until - delay.after)
+        for delay in reversed(own)
+        if delay.operation_id is None
+    ]
+    for link in facts.chain:
+        reached = link.waiting_from
+        for wait in link.waits:
+            if delays is not None and wait.cause in ("release", "predecessor"):
+                causes += _split_wait(index, link, wait, reached, own)
+            else:
+                causes.append(_plain_cause(index, link, wait))
+            reached += wait.seconds
+    return tuple(causes)
 
 
 def late_jobs(problem: CompiledProblem, schedule: Schedule) -> tuple[JobLateness, ...]:
@@ -552,6 +628,59 @@ def _short_pool(
         if alone is not None and alone > longest:
             longest, short = alone, pool_id
     return short
+
+
+# --- late causes ----------------------------------------------------------------------------------
+
+
+def _plain_cause(index: ProblemIndex, link: JobLink, wait: Wait) -> LateCause:
+    """A wait as one cause; a release or a lag has several parts, so it is `unexplained` here."""
+    cause: LateCauseName = "unexplained"
+    record: str | None = None
+    if wait.cause == "machine_busy" and wait.operation_id is not None:
+        cause, record = "job_ahead", index.job_of(wait.operation_id)
+    elif wait.cause == "machine_busy":
+        cause, record = "machine_not_free", link.machine_id
+    elif wait.cause == "calendar_closed":
+        cause, record = "calendar", link.machine_id
+    elif wait.cause == "operators":
+        cause, record = "crew", wait.pool_id
+    elif wait.cause == "pin":
+        cause = "pin"
+    return LateCause(cause=cause, record=record, seconds=wait.seconds, link=link, wait=wait)
+
+
+def _split_wait(
+    index: ProblemIndex, link: JobLink, wait: Wait, since: float, delays: Sequence[KnownDelay]
+) -> list[LateCause]:
+    """A release or predecessor wait over its known parts; the rest is one cause at the end."""
+    between_steps = wait.cause == "predecessor"
+    whole = _plain_cause(index, link, wait)
+    if between_steps:
+        whole = replace(whole, cause="queue", record=index.work_center(link.operation_id))
+    origin = link.waiting_from if between_steps else index.now
+    causes: list[LateCause] = []
+    reached, end = since, since + wait.seconds
+    for part in _parts_of(link, wait, delays):
+        start, until = max(reached, origin + part.after), min(end, origin + part.until)
+        if until > start + TOLERANCE:
+            seconds = until - start
+            causes.append(replace(whole, cause=part.cause, record=part.record, seconds=seconds))
+            reached = until
+    rest = wait.seconds - math.fsum(cause.seconds for cause in causes)
+    if rest > TOLERANCE:
+        causes.append(replace(whole, seconds=rest))
+    return causes
+
+
+def _parts_of(link: JobLink, wait: Wait, delays: Sequence[KnownDelay]) -> list[KnownDelay]:
+    """The parts of a lag count from the step before it, the parts of a release from `now`."""
+    came_from = wait.operation_id if wait.cause == "predecessor" else None
+    return [
+        delay
+        for delay in delays
+        if delay.operation_id == link.operation_id and delay.from_operation_id == came_from
+    ]
 
 
 # --- order facts ----------------------------------------------------------------------------------

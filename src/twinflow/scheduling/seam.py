@@ -112,3 +112,8 @@ def honors_family_campaign(solver: Solver) -> bool:
 def accepts_tie_break(solver: Solver) -> bool:
     """True when `solver` declares `accepts_tie_break = True`: it reads the `tie_break` param."""
     return getattr(solver, "accepts_tie_break", False) is True
+
+
+def accepts_id_order(solver: Solver) -> bool:
+    """True when `solver` declares `accepts_id_order = True`: it reads the `id_order` param."""
+    return getattr(solver, "accepts_id_order", False) is True
