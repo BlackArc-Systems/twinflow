@@ -12,8 +12,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
+from twinflow.erp.build import VendorSwap
 from twinflow.erp.issues import ErpIssue
 from twinflow.erp.schema import Lineage
 from twinflow.scheduling import ScheduleIssue
@@ -76,8 +77,17 @@ class _Result(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+def _empty(value: object) -> bool:
+    """`exclude_if` of a field that an answer carries only when it says something."""
+    return not value
+
+
 class BuildRecord(_Result):
-    """The outcome of `build_problem`: ids of the stored records plus the build report."""
+    """The outcome of `build_problem`: ids of the stored records plus the build report.
+
+    `vendor_swaps` names the outside operations moved to a faster vendor, cut like `issues`;
+    `vendor_swap_total` counts them all. Both are left out when no vendor was swapped.
+    """
 
     status: Literal["ready", "blocked"]
     problem_id: str | None
@@ -88,6 +98,8 @@ class BuildRecord(_Result):
     counts: dict[str, int]
     issues: tuple[ErpIssue, ...]
     issue_total: int
+    vendor_swaps: tuple[VendorSwap, ...] = Field(default=(), exclude_if=_empty)
+    vendor_swap_total: int = Field(default=0, exclude_if=_empty)
     validity: Validity = "provisional"
     evidence_kind: Literal["erp_build"] = "erp_build"
 
@@ -121,6 +133,7 @@ class RushRecord(_Result):
     status: str
     verified: bool
     relaxations: tuple[dict[str, Any], ...]
+    vendor_swaps: tuple[VendorSwap, ...] = Field(default=(), exclude_if=_empty)
     validity: Validity = "provisional"
     evidence_kind: Literal["rush_insert"] = "rush_insert"
 

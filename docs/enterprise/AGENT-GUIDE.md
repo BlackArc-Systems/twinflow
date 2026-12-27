@@ -213,10 +213,10 @@ Generated from the tool catalogue (`twinflow.mcp.catalogue.CATALOGUE`). A `read_
 Use this order for a plant snapshot. Discover the ERP schema and current feature limits using the read-scoped `erp_schema` and `describe_capabilities` tools. The SDK provides methods of the same name. Their REST counterparts are `GET /api/workspace/erp/schema` and `GET /api/workspace/planning/capabilities`. See the [ERP integration guide](ERP-INTEGRATION.md) for the complete route map and the [ERP sample](../../examples/erp-import-sample/README.md#7-build-and-review-a-schedule) for a runnable agent workflow.
 
 1. `validate_snapshot` reports every issue under the active profile and writes nothing. Use it while you build a mapper.
-2. `build_problem_from_erp` builds and stores the scheduling problem and returns a `problem_id`. A snapshot with a hard issue is a blocked build (status `blocked`, the issues, no problem), not a tool error.
+2. `build_problem_from_erp` builds and stores the scheduling problem and returns a `problem_id`. A snapshot with a hard issue is a blocked build (status `blocked`, the issues, no problem), not a tool error. When the profile sends outside work to faster vendors, `vendor_swaps` names each move and `vendor_swap_total` counts them; without a swap both keys are absent.
 3. `solve_portfolio` solves the stored problem and returns plans by reference (`plan_id`, with a Pareto menu in `get_pareto_menu`). Read assignments in pages with `get_plan`.
 4. `resolve_with_overrides` re-plans from a stored plan under overrides, such as a machine that went down.
-5. `insert_rush_order` inserts a rush order into a stored plan.
+5. `insert_rush_order` inserts a rush order into a stored plan. Its answer has `vendor_swaps` too when the rush order was moved to a faster vendor.
 6. `explain_plan` returns `capability_unavailable` until plan explanations (B-6) ship.
 7. `compare_plans` puts plans of one problem side by side. `compare` is the older tool for two completed scenario experiments.
 8. `simulate_plan` simulates one stored plan (ERP or scenario) in the discrete-event simulator. `simulate_portfolio` simulates the candidates of one portfolio together. See [Simulating plans](#simulating-plans).

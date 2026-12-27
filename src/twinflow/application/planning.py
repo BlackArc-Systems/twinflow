@@ -70,7 +70,6 @@ from twinflow.application._planning_records import (
     portfolio_records,
     previous_plan,
     rush_records,
-    vendor_swap_fields,
 )
 from twinflow.application._planning_runner import SolveRunner
 from twinflow.application._planning_simulation import (
@@ -371,16 +370,16 @@ class PlanningService:
                 budget,
             )
             new_plan_id = f"rush-{uuid.uuid4().hex}"
+            swaps = rush_vendor_swaps(snapshot, problem.profile, rush)
             origin = {
                 "method": "insert_rush_order",
                 "previous_plan_id": plan_id,
                 "rush_order": inputs["rush"],
                 "seed": seed,
                 "budget_seconds": budget,
-                **vendor_swap_fields(rush_vendor_swaps(snapshot, problem.profile, rush)),
                 **provenance,
             }
-            summary, rows = rush_records(problem, new_plan_id, result, rush_job, origin)
+            summary, rows = rush_records(problem, new_plan_id, result, rush_job, origin, swaps)
             return f"plans/{new_plan_id}", rows, summary
 
         return self._claimed(

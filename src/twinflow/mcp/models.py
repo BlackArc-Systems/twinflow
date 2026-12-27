@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from twinflow.application.artifacts import ArtifactKind
 from twinflow.application.linear_draft import LinearDraft
 from twinflow.application.solver_port import MAX_SCHEDULE_SECONDS, SolverDescription
-from twinflow.erp.build import RushOrder
+from twinflow.erp.build import RushOrder, VendorSwap
 from twinflow.erp.issues import ErpIssue
 from twinflow.erp.profile import PlanningProfile
 from twinflow.scheduling import Override
@@ -497,6 +497,8 @@ class BuildProblemOutput(ToolOutput):
     counts: dict[str, int]
     issues: tuple[ErpIssue, ...]
     issue_total: int
+    vendor_swaps: tuple[VendorSwap, ...] = Field(default=(), exclude_if=lambda value: not value)
+    vendor_swap_total: int = Field(default=0, exclude_if=lambda value: not value)
     validity: Literal["provisional"] = "provisional"
     evidence_kind: Literal["erp_build"] = "erp_build"
 

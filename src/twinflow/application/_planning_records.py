@@ -58,6 +58,7 @@ RecordRow = tuple[str, str, dict[str, Any]]
 """`(kind, id, body)` of one record to store."""
 
 MAX_REPORTED_ISSUES = 500
+MAX_REPORTED_SWAPS = 500
 
 
 @dataclass(frozen=True)
@@ -112,6 +113,8 @@ def build_records(
         counts=dict(result.counts),
         issues=result.issues[:MAX_REPORTED_ISSUES],
         issue_total=len(result.issues),
+        vendor_swaps=result.vendor_swaps[:MAX_REPORTED_SWAPS],
+        vendor_swap_total=len(result.vendor_swaps),
     )
     summary = record.model_dump(mode="json")
     snapshot_body = {
@@ -318,6 +321,7 @@ def rush_records(
     result: SolveResult,
     rush_job: Job,
     origin: Mapping[str, Any],
+    swaps: tuple[VendorSwap, ...] = (),
 ) -> tuple[RushRecord, list[RecordRow]]:
     """The summary and the one `plans` record of a rush insertion."""
     schedule = result.schedule.model_dump(mode="json", exclude={"assignments"})
@@ -328,9 +332,11 @@ def rush_records(
         status=result.schedule.status,
         verified=result.verified,
         relaxations=tuple(schedule.get("relaxations", ())),
+        vendor_swaps=swaps,
     )
     body = {
         **_plan_body(problem, plan_id, origin),
+        **vendor_swap_fields(swaps),
         "evidence_kind": "rush_insert",
         "schedule": schedule,
         "assignments": _assignments(result.schedule, job_of),
