@@ -476,7 +476,9 @@ def _model_metrics(doc: Mapping[str, Any], request: str) -> tuple[dict[str, Any]
     return {k: v for k, v in metrics.items() if v is not None}, headline, level
 
 
-def _forecast_metrics(doc: Mapping[str, Any]) -> tuple[dict[str, Any], str, str]:
+def _forecast_metrics(
+    doc: Mapping[str, Any], settings: AnalysisSettings
+) -> tuple[dict[str, Any], str, str]:
     block = (doc.get("forecast") or {}).get("scenarios") or []
     fc = next((b for b in block if b.get("scenario") == TODAY), block[0] if block else None)
     if fc is None:
@@ -485,8 +487,9 @@ def _forecast_metrics(doc: Mapping[str, Any]) -> tuple[dict[str, Any], str, str]
     with_due = [j for j in jobs if j.get("due_days") is not None]
     chance = [float(j["late_chance"]) for j in with_due if j.get("late_chance") is not None]
     unknown = len(with_due) - len(chance)  # not done in the window: cannot say on time
-    late = sum(1 for c in chance if c >= 0.5)
-    risk = sum(1 for c in chance if 0.2 <= c < 0.5) + unknown
+    late = sum(1 for c in chance if c >= settings.late_chance)
+    risk = sum(1 for c in chance if settings.risk_chance <= c < settings.late_chance)
+    risk += unknown
     of = len(with_due)
     on_time = len(chance) - sum(chance)
     clear = fc.get("queue_clear") or {}
@@ -509,7 +512,7 @@ def _forecast_metrics(doc: Mapping[str, Any]) -> tuple[dict[str, Any], str, str]
         "all_on_time"
         if late == 0 and risk == 0
         else "many_late"
-        if late * 2 > of
+        if late > settings.many_late * of
         else "most_on_time"
     )
     return {k: v for k, v in metrics.items() if v is not None}, str(fc.get("headline") or ""), level
@@ -614,7 +617,7 @@ def _finish(
     request: str,
 ) -> dict[str, Any]:
     if request == "forecast":
-        metrics, headline, level = _forecast_metrics(doc)
+        metrics, headline, level = _forecast_metrics(doc, plan.project.settings)
     else:
         metrics, headline, level = _model_metrics(doc, request)
     doc["request"] = request

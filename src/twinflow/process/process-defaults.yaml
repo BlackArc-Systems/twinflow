@@ -19,7 +19,9 @@ analysis:
     busy_cap: 1.5             # busy is capped here in the file
     replications: 10          # test runs per volume point
   forecast:                   # REQ-264
-    late_chance: 0.5          # an open job goes on the late list at this chance or more
+    late_chance: 0.5          # likely late, and on the late list, at this chance or more
+    risk_chance: 0.2          # under late_chance, a job at this chance or more is at risk
+    many_late: 0.5            # more than this share likely late reads "many late"
     late_list_max: 20
   words:                      # when sentences change tone
     near_full: 0.7            # busy at or above this is "close to full"
