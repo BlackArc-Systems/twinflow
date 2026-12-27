@@ -70,6 +70,7 @@ def test_the_default_policy_is_todays_profile() -> None:
         ("objective", {"default_tier": 2}, {"erp.default_class": 2}),
         ("objective", {"stock_tier": 2}, {"erp.stock_class": 2}),
         ("objective", {"rush_tier": 2}, {"erp.rush_class": 2}),
+        ("objective", {"material_order": "class"}, {"erp.material_order": "class"}),
         ("objective", {"expedite_tier": 2}, {"scheduling.expedite_class": 2}),
         (
             "objective",

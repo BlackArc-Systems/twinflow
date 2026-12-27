@@ -23,7 +23,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from twinflow.erp.profile import ErpPolicy, ShiftCrossing
+from twinflow.erp.profile import ErpPolicy, MaterialOrder, ShiftCrossing
 from twinflow.scheduling import (
     DRUM_SHARE,
     Id,
@@ -113,6 +113,8 @@ class ObjectiveSettings(_Settings):
     stock_tier: WeightClass = _ERP.stock_class
     rush_tier: WeightClass = _ERP.rush_class
     expedite_tier: WeightClass = 4
+    material_order: MaterialOrder = _ERP.material_order
+    """Who gets scarce material first: the earliest due date, or the higher tier."""
     robustness_load_targets: tuple[float, ...] = _ENGINE.robustness_load_targets
 
     @model_validator(mode="after")

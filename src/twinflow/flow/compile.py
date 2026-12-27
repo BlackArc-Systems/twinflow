@@ -72,6 +72,7 @@ def _erp(policy: SchedulingPolicy) -> ErpPolicy:
         default_class=objective.default_tier,
         stock_class=objective.stock_tier,
         rush_class=objective.rush_tier,
+        material_order=objective.material_order,
         alternate_penalty_seconds=constraints.alternate_penalty_minutes * SECONDS_PER_MINUTE,
         shortage_policy=horizon.shortage,
         due_at=horizon.due_at,

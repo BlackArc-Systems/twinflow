@@ -27,7 +27,7 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 
 | Section | Settings | Default (same as today) |
 |---|---|---|
-| `objective` | `goal` (an `ObjectiveSpec`), `load_weights`, `menu_axes`, `tier_weights` {1, 2, 4}, `customer_tiers` (customer class to tier), `default_tier`, `stock_tier`, `rush_tier`, `expedite_tier`, `robustness_load_targets` | the `SchedulingProfile` and `ErpPolicy` defaults |
+| `objective` | `goal` (an `ObjectiveSpec`), `load_weights`, `menu_axes`, `tier_weights` {1, 2, 4}, `customer_tiers` (customer class to tier), `default_tier`, `stock_tier`, `rush_tier`, `expedite_tier`, `material_order` (`due` or `class`: who gets scarce material first), `robustness_load_targets` | the `SchedulingProfile` and `ErpPolicy` defaults |
 | `reschedule` | `on_machine_down`, `on_rush`, `on_scrap`, `on_late_outside`, `on_periodic` (each `replan`, `insert` for rush only, or `ignore`), `min_down_minutes`, `min_scrap_percent`, `min_outside_late_hours`, `every_hours`, `frozen_hours`, `frozen_tolerance_minutes`, `churn_weight`, `max_churn_percent`, `over_limit` (`flag` or `keep_previous`), `max_degradation`, `warm_rule`, `improver` | no frozen window, no limits |
 | `solvers` | `daily`, `drum`, `what_if`, `reschedule` (each a tuple of pipelines), `budget_seconds` per job, `drum_share` (share of the budget for the drum step), `workers`, `params` by solver name, `tie_break`, `learning` (`off` or `table`) | `daily` and `what_if` = (`baseline`,), no drum |
 | `constraints` | `overtime`, `alternate_machines`, `alternate_penalty_minutes`, `max_family_campaign`, `outside_vendor_swap` (`never` or `when_faster`), `drum_center` | overtime and alternates on, no campaign limit, no swap |

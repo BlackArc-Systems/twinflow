@@ -108,6 +108,10 @@ def test_a_reschedule_setting_is_refused_as_a_solver_param() -> None:
     assert _refusal(solvers={"params": params}) == "setting_given_twice"
 
 
+def test_the_material_order_is_one_of_two_words() -> None:
+    assert _refusal(objective={"material_order": "luck"}) == "literal_error"
+
+
 def test_a_drum_center_needs_drum_solvers() -> None:
     assert _refusal(constraints={"drum_center": "OVEN"}) == "drum_solvers_missing"
 
