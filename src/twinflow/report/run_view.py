@@ -17,16 +17,13 @@ from statistics import mean
 from typing import Any, Literal
 
 from twinflow.report.levers import lever_label, lever_rows, plain
+from twinflow.report.report_alerts import DEFAULT_REPORT_ALERTS, RunReportSettings
 from twinflow.report.run_detail import DETAIL_FILE, PLAN_FILE
 
 TimeUnit = Literal["minutes", "hours", "days"]
 _DIVISOR = {"minutes": 60.0, "hours": 3600.0, "days": 86400.0}
 _SHORT = {"minutes": "min", "hours": "h", "days": "days"}
 _ONE = {"minutes": "minute", "hours": "hour", "days": "day"}
-CHOKE = 0.95
-NEXT = 0.75
-LATE = 0.5
-RISK = 0.2
 SWEEP_META = "sweep_meta.json"
 SUGGESTED_REPS = 30
 
@@ -69,8 +66,9 @@ def _count_words(n: int) -> str:
 
 
 class _Builder:
-    def __init__(self, run_dir: Path, unit_override: str | None) -> None:
+    def __init__(self, run_dir: Path, unit_override: str | None, alerts: RunReportSettings) -> None:
         self.run_dir = run_dir
+        self.alerts = alerts
         self.intervals: dict[str, Any] = _read(run_dir / "intervals.json") or {}
         self.meta: dict[str, Any] = _read(run_dir / "run_meta.json") or {}
         self.detail: dict[str, Any] = _read(run_dir / DETAIL_FILE) or {}
@@ -118,9 +116,10 @@ class _Builder:
         for cid in ids:
             iv = util.get(cid) or {"mean": 0.0, "lo": 0.0, "hi": 0.0}
             busy = float(iv["mean"])
-            status = (
-                "choke" if cid == busiest and busy >= CHOKE else "next" if busy >= NEXT else "ok"
-            )
+            if cid == busiest and busy >= self.alerts.choke_busy:
+                status = "choke"
+            else:
+                status = "next" if busy >= self.alerts.next_busy else "ok"
             rows.append(
                 {
                     "id": cid,
@@ -171,8 +170,10 @@ class _Builder:
                 status = "ok"
             elif late_chance is None:
                 status = "late" if (room or 0.0) < 0 else "ok"
+            elif late_chance >= self.alerts.late_chance:
+                status = "late"
             else:
-                status = "late" if late_chance >= LATE else "risk" if late_chance >= RISK else "ok"
+                status = "risk" if late_chance >= self.alerts.risk_chance else "ok"
             order_steps = [
                 {
                     "centre": s["centre"],
@@ -245,7 +246,7 @@ class _Builder:
             return "unknown"
         if all(o["status"] == "ok" for o in orders):
             return "all_on_time"
-        if on_time < 0.7:
+        if on_time < self.alerts.many_late_on_time:
             return "many_late"
         return "most_on_time"
 
@@ -370,6 +371,7 @@ class _Builder:
                 centre_labels=self.centre_labels,
                 today_on_time=today_on_time,
                 today_late=today_late,
+                small_gain=self.alerts.small_gain,
             )
             sweep = {"run_id": sweep_dir.name, "reps": meta.get("reps")}
         rows += self.untested(choke, rows, base_values)
@@ -708,9 +710,14 @@ def _fraction(share: float) -> str:
     return f"{max(1, round(share * 100))}%"
 
 
-def run_view_model(run_dir: str | Path, *, unit: str | None = None) -> dict[str, Any]:
+def run_view_model(
+    run_dir: str | Path,
+    *,
+    unit: str | None = None,
+    alerts: RunReportSettings = DEFAULT_REPORT_ALERTS,
+) -> dict[str, Any]:
     """The run viewer's data (DATA-CONTRACT.md 2) from one run folder."""
-    return _Builder(Path(run_dir), unit).build()
+    return _Builder(Path(run_dir), unit, alerts).build()
 
 
 __all__ = ["display_id", "run_view_model", "time_unit"]

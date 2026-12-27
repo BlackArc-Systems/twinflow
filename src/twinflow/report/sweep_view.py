@@ -13,6 +13,7 @@ from statistics import mean
 from typing import Any
 
 from twinflow.report.levers import lever_rows, point_label
+from twinflow.report.report_alerts import DEFAULT_REPORT_ALERTS, RunReportSettings
 
 SWEEP_REPORT = "sweep.html"
 
@@ -40,7 +41,9 @@ def _pct(share: float) -> str:
     return f"{round(share * 100)}%"
 
 
-def sweep_view_model(sweep_dir: str | Path) -> dict[str, Any]:
+def sweep_view_model(
+    sweep_dir: str | Path, *, alerts: RunReportSettings = DEFAULT_REPORT_ALERTS
+) -> dict[str, Any]:
     """The sweep page's data from one sweep folder."""
     folder = Path(sweep_dir)
     summary: list[dict[str, Any]] = list(_read(folder / "summary.json") or [])
@@ -54,6 +57,7 @@ def sweep_view_model(sweep_dir: str | Path) -> dict[str, Any]:
         centre_labels=labels,
         today_on_time=run_on,
         today_late=run_late,
+        small_gain=alerts.small_gain,
     )
     points: list[dict[str, Any]] = [
         {
