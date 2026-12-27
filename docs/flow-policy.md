@@ -35,9 +35,12 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 | `horizon` | `days`, `hard`, `due_at`, `shortage`, `po_grace_hours`, `shift_crossing`, `batch_shift_crossing` | the `ErpPolicy` defaults |
 
 - `policy_ref(policy)` gives `{id, version, digest}`. The digest is SHA-256 of the canonical JSON.
-- `PRESETS`: `default` (today), `due_date_basic` (daily `edd`). `optimized_drum` is not shipped
-  yet: `ortools` refuses work that pauses at a shift end, so its drum solver is still to be chosen.
-  A refused drum run returns the named issue and is never planned another way. `resolve(name_or_policy)` returns a policy or a named error.
+- `PRESETS`: `default` (today), `due_date_basic` (daily `edd`). `optimized_drum` is opt-in and about
+  on-time delivery: goal weighted tardiness, daily `edd`, drum (`ortools`, `atcs->beam`), what-if
+  `atcs->tabu`. The plant sets `constraints.drum_center`. The exact solver, `ortools`, does not run
+  on shops with shift pauses yet. There it is refused, `atcs->beam` places the drum, and the answer
+  names the drum solver used and shows the refusal. In a trial on 4 made-up shops a drum plan was
+  not always better than plain `edd` (`tests/flow/drum_trial.py` repeats it). `resolve(name_or_policy)` returns a policy or a named error.
 - `to_profile(policy, job, *, revising)` in `flow/compile.py` copies settings into the engine's
   `PlanningProfile`. It copies and converts units. It computes nothing else.
 
@@ -64,13 +67,16 @@ form while it holds its default.
 All in `twinflow.flow`, each taking `policy` as a preset name or a full policy:
 
 - `plan(snapshot, policy, ...)`
+- `plan`, `react` and `what_if` take `overrides`, a planner's own orders such as an expedite. They
+  go to the engine unchanged. `react` uses them only when the events call for a new plan.
 - `react(snapshot, previous_plan, events, policy, ...)`: `decide(events, policy)` picks the action
   and gives a reason; `react` carries it out. The snapshot already holds the new facts, a rush
   order included. The answer names the steps that left the frozen window (`released_from_frozen`).
 - `what_if(snapshot, policy, scenarios)`: a scenario is a named alternate policy. The answer
   compares each one with the base plan.
 - `explain_late(answer, order, policy)` and `why_this_order(answer, first, second, policy)`. They
-  refuse a policy other than the plan's own, and need `answer.evidence`, which the JSON leaves out.
+  refuse a policy other than the plan's own, and need `answer.evidence`. The JSON leaves the
+  evidence out, so a caller that stores plans stores it too and puts it back before asking.
 
 Every answer carries `source`: `engine`, `version`, `run_id`, `method`, `as_of`, and
 `policy` = `{id, version, digest}`. Numbers leave as decimal strings.

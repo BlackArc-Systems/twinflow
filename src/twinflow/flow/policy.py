@@ -26,9 +26,12 @@ from pydantic_core import PydanticCustomError
 from twinflow.erp.profile import ErpPolicy, ShiftCrossing
 from twinflow.scheduling import (
     Id,
+    Lexicographic,
+    LexicographicLevel,
     LoadWeights,
     MenuAxes,
     MethodParams,
+    ObjectiveKind,
     ObjectiveSpec,
     Pipeline,
     SchedulingProfile,
@@ -309,6 +312,22 @@ PRESETS: Mapping[str, SchedulingPolicy] = MappingProxyType(
         "due_date_basic": SchedulingPolicy(
             id="due_date_basic", version=1, solvers=SolverSettings(daily=("edd",))
         ),
+        "optimized_drum": SchedulingPolicy(
+            id="optimized_drum",
+            version=1,
+            objective=ObjectiveSettings(
+                goal=Lexicographic(
+                    levels=(LexicographicLevel(kind=ObjectiveKind.WEIGHTED_TARDINESS),)
+                )
+            ),
+            solvers=SolverSettings(
+                daily=("edd",), drum=("ortools", "atcs->beam"), what_if=("atcs->tabu",)
+            ),
+        ),
     }
 )
-"""Ready-made policies, by id."""
+"""Ready-made policies, by id.
+
+`optimized_drum` still needs the plant's `constraints.drum_center`. `ortools` cannot plan work
+that pauses at a shift end; there `atcs->beam` places the drum, and the answer says so.
+"""

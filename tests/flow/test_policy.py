@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from twinflow.flow.policy import PRESETS, PolicyError, SchedulingPolicy, policy_ref, resolve
+from twinflow.scheduling import ObjectiveKind, primary_kind
 
 
 def _policy(**sections: Any) -> SchedulingPolicy:
@@ -21,7 +22,7 @@ def _refusal(**sections: Any) -> str:
 
 
 def test_each_preset_is_named_by_its_policy_id() -> None:
-    assert set(PRESETS) == {"default", "due_date_basic"}
+    assert set(PRESETS) == {"default", "due_date_basic", "optimized_drum"}
     assert all(name == policy.id for name, policy in PRESETS.items())
 
 
@@ -30,6 +31,14 @@ def test_due_date_basic_changes_only_the_daily_solver() -> None:
     assert changed.solvers.daily == ("edd",)
     solvers = changed.solvers.model_copy(update={"daily": base.solvers.daily})
     assert changed.model_copy(update={"id": base.id, "solvers": solvers}) == base
+
+
+def test_optimized_drum_is_about_on_time_delivery() -> None:
+    policy = PRESETS["optimized_drum"]
+    assert policy.solvers.drum == ("ortools", "atcs->beam")
+    assert (policy.solvers.daily, policy.solvers.what_if) == (("edd",), ("atcs->tabu",))
+    assert primary_kind(policy.objective.goal) is ObjectiveKind.WEIGHTED_TARDINESS
+    assert primary_kind(PRESETS["default"].objective.goal) is ObjectiveKind.MAKESPAN
 
 
 def test_resolve_takes_a_name_a_policy_or_its_json() -> None:
