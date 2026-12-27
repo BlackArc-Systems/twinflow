@@ -15,8 +15,8 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 
 - `flow` may import the standard library, pydantic, the `twinflow.scheduling` facade,
   `twinflow.erp`, `twinflow.alerts` (the plain limit records) and
-  `twinflow.application.portfolio_port`, the one adapter to the portfolio and the K table. Nothing else from `application`, and never an algorithm leaf, the kernel, numpy or
-  ortools.
+  `twinflow.application.portfolio_port`, the one adapter to the portfolio and the K table.
+  Nothing else from `application`, and never an algorithm leaf, the kernel, numpy or ortools.
 - `scheduling` and `erp` never import `flow`.
 - `flow` never reads a clock. `as_of` is an input.
 
