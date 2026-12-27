@@ -132,11 +132,13 @@ def dispatch_list(snapshot, center, policy, *, top_n=None, buffer_ratios=None): 
 
 | List | `reason` |
 |---|---|
-| release | `at_order`, `release_date_reached`, `release_date_passed` (then `release_by` is now) |
+| release | `at_order`, `rush`, `release_date_reached`, `release_date_passed` (then `release_by` is now) |
 | hold | `on_hold`, `no_due_date`, `due_after_calendar`, `before_release_date` |
 | blocked | `material_late` (with `ready_on`), `material_short` |
 
 One reason per row: on hold, then material that is not there by the release date, then the date. So an early order can be `blocked`, and the horizon never hides it. Material that comes on the release date is in time. Under `at_order`, or when the date has passed, the limit is now. With no due date, only `material_short` blocks. Material of any step blocks. Stock is shared out by `material_ready_times`.
+
+Under `buffer_gate` an order with its `rush` flag is released with reason `rush` and `release_by` now, also with no due date, one after the calendars end, or no ratio. On hold and missing material still come first, and the limit for material is now.
 
 `item` with several items missing: one that no supply covers first (`material_short`), else the one that arrives last (`material_late`, with its `ready_on`). On a tie it is the lowest item id. The step and the order of the list do not matter.
 
