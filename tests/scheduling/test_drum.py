@@ -16,6 +16,7 @@ from generators import random_request
 from kernel_cases import machine, op, request_from
 
 import twinflow.scheduling as facade
+import twinflow.scheduling.drum as drum_module
 from twinflow.scheduling import solve_portfolio
 from twinflow.scheduling.drum import solve_with_drum
 from twinflow.scheduling.model import Candidate, ObjectiveKind, PortfolioResult, SolveRequest
@@ -227,6 +228,54 @@ def test_one_missing_solver_among_several_is_still_reported() -> None:
 def test_a_drum_solver_that_ignores_the_campaign_limit_is_refused() -> None:
     result = _run(_hand_request(max_family_campaign=1), "tabu")
     assert _codes(result) == ["unsupported_feature", "no_verified_candidate", "drum_not_scheduled"]
+
+
+@pytest.mark.parametrize(
+    ("pipelines", "winner"),
+    [(("ms",), "ms"), (("nope", "ms"), "ms"), (("fifo", "ms"), "ms"), (("ms", "fifo"), "ms")],
+)
+def test_the_result_names_the_drum_pipeline_that_was_used(
+    pipelines: tuple[str, ...], winner: str
+) -> None:
+    # ms finds the plan without tardiness; fifo runs X-1 first and makes Y late.
+    result = solve_with_drum(
+        _hand_request(), "D", drum_pipelines=pipelines, rest_pipelines=("edd",)
+    )
+    assert result.drum_pipeline == winner
+    assert result.model_dump()["drum_pipeline"] == winner
+
+
+def test_a_drum_plan_from_a_later_stage_names_every_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = drum_module.solve_portfolio
+
+    def last_stage_wins(request: SolveRequest, **kw: Any) -> PortfolioResult:
+        result = real(request, **kw)
+        chosen = next((c for c in result.candidates if c.pipeline == ("fifo", "tabu")), None)
+        return result.model_copy(update={"recommended": chosen.id}) if chosen else result
+
+    monkeypatch.setattr(drum_module, "solve_portfolio", last_stage_wins)
+    assert _run(_hand_request(), "fifo->tabu").drum_pipeline == "fifo->tabu"
+
+
+def test_a_pareto_point_that_wins_the_drum_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = drum_module.solve_portfolio
+
+    def pareto_wins(request: SolveRequest, **kw: Any) -> PortfolioResult:
+        result = real(request, **kw)
+        found = result.candidates[0]
+        schedule = found.schedule.model_copy(update={"solver": "pareto_search"})
+        point = found.model_copy(update={"id": "pareto:0", "pipeline": (), "schedule": schedule})
+        return result.model_copy(update={"candidates": (point,), "recommended": point.id})
+
+    monkeypatch.setattr(drum_module, "solve_portfolio", pareto_wins)
+    assert _run(_hand_request()).drum_pipeline == "pareto_search"
+
+
+def test_no_drum_plan_names_no_pipeline_and_leaves_the_dump_as_it_was() -> None:
+    plain = solve_portfolio(_hand_request(), pipelines=("edd",))
+    for result in (plain, _run(_hand_request(), "nope")):
+        assert result.drum_pipeline is None
+        assert "drum_pipeline" not in result.model_dump(mode="json")
 
 
 # --- any request -----------------------------------------------------------------------------

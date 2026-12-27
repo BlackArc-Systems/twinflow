@@ -786,7 +786,8 @@ class PortfolioResult(_Contract):
     `effective_objective` is the objective the candidates were run and ranked with (load
     weights and churn applied). `load_ratio` is None without a horizon or when unbounded
     (then a `load_ratio_unbounded` issue says so). `recommended` is None when no candidate
-    verified.
+    verified. `drum_pipeline` names what placed the drum in `solve_with_drum`: the stages
+    joined by "->", or "pareto_search"; None (left out of a dump) without a drum step.
     """
 
     candidates: tuple[Candidate, ...]
@@ -797,6 +798,7 @@ class PortfolioResult(_Contract):
     atcs_runs: tuple[AtcsRun, ...] = ()
     issues: tuple[ScheduleIssue, ...] = ()
     elapsed_seconds: NonNegFloat
+    drum_pipeline: Text | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def request_json_schema() -> dict[str, Any]:

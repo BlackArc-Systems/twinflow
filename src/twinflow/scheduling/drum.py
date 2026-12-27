@@ -77,7 +77,8 @@ def solve_with_drum(
     there is no second step: the result has no candidates and names why (`unknown_drum_center`,
     `drum_share`, a refusal of the request, or `drum_not_scheduled` after the solvers' own
     issues). An issue of one drum pipeline is reported even when another one succeeded; its
-    path starts with `drum.`. A center without open work leaves only the second step.
+    path starts with `drum.`. `drum_pipeline` names the drum pipeline whose schedule was used.
+    A center without open work leaves only the second step.
     """
     started = time.monotonic()
     budget = request.profile.time_budget_seconds if budget_seconds is None else budget_seconds
@@ -90,6 +91,7 @@ def solve_with_drum(
         return _refused(request, (issue,), started)
     drum = _Drum.of(problem, center_id)
     issues: tuple[ScheduleIssue, ...] = ()
+    drum_pipeline: str | None = None
     if drum.op_ids:
         drum_problem = _drum_problem(problem, drum)
         if len(drum_problem.machines) > MAX_MACHINES:
@@ -103,12 +105,13 @@ def solve_with_drum(
             k_lookup=k_lookup,
         )
         issues = _drum_issues(first)
-        placed = _recommended_assignments(first)
-        if placed is None:
+        chosen = next((c for c in first.candidates if c.id == first.recommended), None)
+        if chosen is None:
             message = f"no drum pipeline scheduled center {center_id}"
             failed = _issue("drum_not_scheduled", "drum", message)
             return _refused(request, (*issues, failed), started)
-        problem = _held(problem, drum, placed)
+        drum_pipeline = "->".join(chosen.pipeline) or chosen.schedule.solver
+        problem = _held(problem, drum, {a.operation_id: a for a in chosen.schedule.assignments})
     result = solve_portfolio(
         _step_request(request, problem, None),
         budget_seconds=max(budget - (time.monotonic() - started), MIN_STAGE_SECONDS),
@@ -116,7 +119,8 @@ def solve_with_drum(
         pipelines=rest_pipelines,
         k_lookup=k_lookup,
     )
-    return _checked_on_original(prepared, result, issues, started)
+    checked = _checked_on_original(prepared, result, issues, started)
+    return checked.model_copy(update={"drum_pipeline": drum_pipeline})
 
 
 def _argument_issue(problem: Problem, center_id: str, drum_share: float) -> ScheduleIssue | None:
@@ -372,13 +376,6 @@ def _drum_operation(
 
 
 # --- step 2: hold the drum -------------------------------------------------------------------
-
-
-def _recommended_assignments(result: PortfolioResult) -> dict[str, Assignment] | None:
-    chosen = next((c for c in result.candidates if c.id == result.recommended), None)
-    if chosen is None:
-        return None
-    return {a.operation_id: a for a in chosen.schedule.assignments}
 
 
 def _held(problem: Problem, drum: _Drum, placed: dict[str, Assignment]) -> Problem:
