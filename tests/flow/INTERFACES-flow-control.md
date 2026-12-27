@@ -36,12 +36,14 @@ class FlowStep:
     done_share: float = 0.0  # finished share, 0 to 1
     vendor_seconds: float = 0.0  # clock time
     calendar: Intervals = None  # None: always open
+    wait_seconds: float = 0.0  # clock time from the end of the step
+    predecessors: tuple[str, ...] | None = None  # None: the step before it; (): none
 
 
 class FlowJob:
     job_id: str
     due: float | None
-    steps: tuple[FlowStep, ...]  # the whole route in order, finished steps too
+    steps: tuple[FlowStep, ...]  # the whole route, finished steps too, cancelled steps not
     buffer_ratio: float | None = None  # the order's own
 
 
@@ -100,7 +102,10 @@ def readiness_report(steps, actuals, finished) -> Readiness: ...
 # coverage names: times, center, calendar, complete, actuals
 ```
 
-- **Spare time.** Walk back from the due date through the steps left, each in its own calendar, a vendor step in clock time. The spare time is the working time from now to that start, in the calendar of the first open plant step. If the walk reaches now, the time that did not fit is negative spare time. Used = 1 - spare / buffer. With one calendar and no vendor this is the formula of the SDD.
+- **Spare time.** Walk back from the due date through the steps left, each in its own calendar, a vendor step in clock time. The spare time is the working time from now to that start, in the calendar of the first open plant step of the path that rules (see Routes). If the walk reaches now, the time that did not fit is negative spare time. Used = 1 - spare / buffer. With one calendar and no vendor this is the formula of the SDD.
+- **Routes.** Every path is walked back. The one that needs the earliest start (on the clock) gives the spare time, the calendar of `seconds_to_due`, and the release date. If several paths do not fit, the largest shortfall counts. The buffer is the work time of the whole route. With named predecessors the steps may be listed in any order. A straight route gives the same numbers named or not.
+- **Waits.** `wait_seconds` runs on the clock from the end of its step. It adds no work time and no buffer. A half done step still has its whole wait; a finished step holds nothing back.
+- **Cancelled steps** add no work, wait, vendor time or buffer, and are not finished work in the threat level. The step after one follows what came before it.
 - **Edges.** Allow for float noise at 1/3 and 2/3. At the due second the job is not past due yet.
 - **The buffer keeps its size.** It is `work_time` x ratio, or the fixed hours. Only `used` reads the work left.
 - **Zero buffer** (a job with no work of ours at all): used is 0 with spare time, else 1.
@@ -117,6 +122,8 @@ def dispatch_list(snapshot, center, policy, *, top_n=None, buffer_ratios=None): 
 ```
 
 - `buffer_ratios` maps an order to its own ratio, because `twinflow.erp/1` has no field for it.
+- **Machine of a step.** The time and the calendar of a step are those of the fastest active machine of its own center (highest `efficiency`). On a tie it is the lowest machine id. Machines of other centers do not count, even as a preferred option.
+- **Release date.** The latest start of the ruling path, less the buffer in that path's calendar: the moment when 0 of the buffer is used.
 - Each answer has `status` (`answered` or `refused`), `issues` and `source`. Numbers are strings with three decimals.
 - `source.method`: `release/<rule>`, `buffer_status`, `dispatch_list`.
 - `release` answers `release`, `hold` and `blocked`, with rows of `order`, `release_by`, `reason`, `item`, `ready_on`. It lists orders with status `planned` or `on_hold`, by release date and then by order number as a number.
@@ -127,16 +134,26 @@ def dispatch_list(snapshot, center, policy, *, top_n=None, buffer_ratios=None): 
 | List | `reason` |
 |---|---|
 | release | `at_order`, `release_date_reached`, `release_date_passed` (then `release_by` is now) |
-| hold | `on_hold`, `no_due_date`, `before_release_date` |
+| hold | `on_hold`, `no_due_date`, `due_after_calendar`, `before_release_date` |
 | blocked | `material_late` (with `ready_on`), `material_short` |
 
 One reason per row: on hold, then material that is not there by the release date, then the date. So an early order can be `blocked`, and the horizon never hides it. Material that comes on the release date is in time. Under `at_order`, or when the date has passed, the limit is now. With no due date, only `material_short` blocks. Material of any step blocks. Stock is shared out by `material_ready_times`.
+
+`item` with several items missing: one that no supply covers first (`material_short`), else the one that arrives last (`material_late`, with its `ready_on`). On a tie it is the lowest item id. The step and the order of the list do not matter.
+
+**Due after the calendars end** (4 x `horizon.days`, or `horizon.days` with `horizon.hard`):
+
+- `release`: under `buffer_gate`, `hold` with a blank `release_by` and reason `due_after_calendar`. Only `material_short` blocks.
+- `buffer_status` keeps the row. The due date counts as the end of the calendars.
+- `plan` under `buffer_gate` plans it without the gate. A backward plan still refuses it.
+- `release`, `buffer_status`, `dispatch_list` and a gated `plan` name it with a soft `due_after_calendar`. The message gives the lowest `horizon.days` that reaches the due date. Past the calendar limit no setting does, so it gives no number.
 
 | Issue | When |
 |---|---|
 | `buffer_ratio_missing` | an open order has no ratio and the policy has no buffer: refused, one issue per order |
 | `buffer_ratio_invalid` | an order's own ratio is outside the limits of the policy setting |
 | `no_due_date` | `buffer_status` leaves the order out and names it |
+| `due_after_calendar` | the order is due after the calendars end: soft, see above |
 | `order_not_found`, `center_not_found` | the question names an unknown record |
 
 The message of `buffer_ratio_missing` says what to do: set `flow_control.buffer_ratio`, or fixed hours in `flow_control.shipping_buffer_hours`, on the policy.
@@ -152,6 +169,14 @@ Rank: no buffer left first (most used first), then the threat level, then the du
 - An order with no ratio is planned without the gate. The answer names it with a soft `buffer_ratio_missing`.
 - An order with no due date has no release date, so it is planned without the gate. The answer names it with a soft `no_due_date`.
 - The whole plan leaves standard queue time out, whatever `constraints.queue_time` says, because the buffer covers waiting. `at_order` follows `constraints.queue_time`.
+
+The gate and `buffer_ratios` work the same in `plan`, `react` and `what_if` (base and every scenario). `react` and `what_if` take `buffer_ratios=None` too. A scenario that changes `flow_control` is not `same_as_base` when the plan reads it.
+
+- The order of a `Rush` event is never held, inserted or replanned. Other unreleased orders stay gated.
+- A step locked with a start, a step of the frozen window and a running step keep their place. A plain release date on the job is not enough: with one, today's engine refuses the plan (`no_feasible_slot`).
+- When the gate sets a start, the wait is cause `release` with the order as record, on every first step of the route. Material that comes later takes only the rest.
+- An own ratio outside the limits refuses the plan with `buffer_ratio_invalid`.
+- `buffer_ratios` goes into the run id only when it is given. Without it every run id stays as it is today.
 
 ## Late orders: `Explanation` gets `days_late` and `chain`
 
