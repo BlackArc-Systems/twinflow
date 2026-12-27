@@ -12,12 +12,14 @@ facade imports no algorithm module, so importing this package never needs the op
 from twinflow.scheduling.baseline import BaselineSolver
 from twinflow.scheduling.drum import solve_with_drum
 from twinflow.scheduling.explain import (
+    JobLateness,
     JobLink,
     LateFacts,
     OperationFacts,
     OrderFacts,
     Wait,
     late_facts,
+    late_jobs,
     order_facts,
 )
 from twinflow.scheduling.features import problem_features
@@ -126,6 +128,7 @@ __all__ = [
     "Id",
     "Interval",
     "Job",
+    "JobLateness",
     "JobLink",
     "KTable",
     "LateFacts",
@@ -188,6 +191,7 @@ __all__ = [
     "insert_rush_order",
     "is_registered_solver",
     "late_facts",
+    "late_jobs",
     "load_profile",
     "order_facts",
     "parse_request",

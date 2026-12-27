@@ -11,7 +11,8 @@ from twinflow.scheduling.learning import ktable
 EXPORTS = {
     stability: ("churn_percent",),
     explain: (
-        "JobLink", "LateFacts", "OperationFacts", "OrderFacts", "Wait", "late_facts", "order_facts",
+        "JobLateness", "JobLink", "LateFacts", "OperationFacts", "OrderFacts", "Wait",
+        "late_facts", "late_jobs", "order_facts",
     ),
     model: ("Id", "LoadWeights", "MenuAxes", "MethodParams", "Pipeline", "WeightClass"),
     ktable: ("KTable", "as_k_lookup"),
