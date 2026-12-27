@@ -43,7 +43,8 @@ def test_number_reads_digits_as_a_number(name: str) -> None:
     due = {"due": 500.0}
     ids = ("WO-100", "WO-9", "WO-10")
     assert _order(_run(name, NUMBER, *ids, **due)) == ["WO-9", "WO-10", "WO-100"]
-    assert _order(_run(name, {}, *ids, **due)) == ["WO-10", "WO-100", "WO-9"]
+    # The tie is on the operation id, and as text "WO-100:10" is before "WO-10:10".
+    assert _order(_run(name, {}, *ids, **due)) == ["WO-100", "WO-10", "WO-9"]
 
 
 def test_text_out_loud_is_the_default() -> None:
