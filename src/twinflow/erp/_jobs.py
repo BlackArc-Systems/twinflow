@@ -50,6 +50,7 @@ from twinflow.erp._operations import (
     make_operation,
     preferred_machines,
     processing_options,
+    swap_vendors,
     walk_route,
 )
 from twinflow.erp._paused import OpKey, paused_option
@@ -240,7 +241,8 @@ def _is_open(order: ProductionOrder) -> bool:
 
 
 def _job_head(order: ProductionOrder, path: str, dates: _Dates) -> JobHead:
-    walk = walk_route(op for op in order.operations if op.status not in DONE_OPERATION_STATUSES)
+    live = tuple(op for op in order.operations if op.status not in DONE_OPERATION_STATUSES)
+    walk = walk_route(swap_vendors(live, dates.policy))
     line = _first_line(order, dates)
     due_day = order_due_day(order, dates.sales_lines)
     due = None if due_day is None else dates.due_of(due_day) - walk.due_lead

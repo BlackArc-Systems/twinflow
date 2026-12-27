@@ -733,6 +733,15 @@
           ],
           "default": null
         },
+        "outside_alternates": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/OutsideProcess"
+          },
+          "maxItems": 100,
+          "title": "Outside Alternates",
+          "type": "array"
+        },
         "qty_complete": {
           "minimum": 0,
           "title": "Qty Complete",
@@ -1230,7 +1239,7 @@
     },
     "RoutingOperation": {
       "additionalProperties": false,
-      "description": "A standard routing step; at least one option unless it is an outside process.",
+      "description": "A standard routing step; at least one option unless it is an outside process.\n\n`outside_alternates` lists other vendors that can do an outside step. It is left out of\nevery dump while empty, so a snapshot stored before the field existed keeps its digest.",
       "properties": {
         "batch": {
           "anyOf": [
@@ -1286,6 +1295,15 @@
             }
           ],
           "default": null
+        },
+        "outside_alternates": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/OutsideProcess"
+          },
+          "maxItems": 100,
+          "title": "Outside Alternates",
+          "type": "array"
         },
         "queue_seconds": {
           "minimum": 0,

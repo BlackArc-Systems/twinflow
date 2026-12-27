@@ -8,10 +8,13 @@ Shared by production-order jobs and rush jobs, so both follow one set of rules:
   work center has a profile setup function (D-124; that is the function TF-002 applies);
   `preference_cost = preference * penalty`. An ERP option on a substitute center sets
   `ProcessingOption.work_center_id` to that center (None when it is the op's center). When
-  two ERP options reach one machine the cheapest wins, so option order never matters;
+  two ERP options reach one machine the cheapest wins, so option order never matters. With
+  `use_alternates = false` only the lowest-`preference` options count (all of them on a
+  tie), plus the machine an in-process op already runs on;
 * precedence (step 5, D-123): `walk_route` links each in-plant op to the previous one with
   `min_lag = move + queue + outside lead between`; outside lead before the first in-plant op
-  shifts the release, outside lead after the last shifts the due date;
+  shifts the release, outside lead after the last shifts the due date. The caller picks the
+  vendor of each outside op first (`swap_vendors`);
 * status (step 6): an in-process op runs on its machine (or an inferred free one, see
   `_jobs.running_machines`) for `qty_remaining * unit_seconds`, with no operator needs (its
   crew is already committed);
@@ -25,11 +28,19 @@ Shared by production-order jobs and rush jobs, so both follow one set of rules:
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
+from twinflow.erp._checks import best_preference, machine_in_use
 from twinflow.erp.profile import ErpPolicy, ShiftCrossing
-from twinflow.erp.schema import ErpSnapshot, Machine, OperationOption, RoutingOperation
+from twinflow.erp.schema import (
+    ErpSnapshot,
+    Machine,
+    OperationOption,
+    OrderOperation,
+    OutsideProcess,
+    RoutingOperation,
+)
 from twinflow.scheduling.model import (
     Operation,
     OperationStatus,
@@ -47,6 +58,7 @@ __all__ = [
     "make_operation",
     "preferred_machines",
     "processing_options",
+    "swap_vendors",
     "walk_route",
 ]
 
@@ -59,6 +71,7 @@ class ShopIndex:
     active_by_center: dict[str, tuple[Machine, ...]]
     penalty: float
     setup_centers: frozenset[str]
+    use_alternates: bool
 
 
 @dataclass(frozen=True)
@@ -94,15 +107,16 @@ def build_shop_index(snapshot: ErpSnapshot, policy: ErpPolicy) -> ShopIndex:
         active_by_center={center: tuple(found) for center, found in active.items()},
         penalty=policy.alternate_penalty_seconds,
         setup_centers=frozenset(policy.setup_functions),
+        use_alternates=policy.use_alternates,
     )
 
 
 def processing_options(op: RoutingOperation, shop: ShopIndex) -> tuple[ProcessingOption, ...]:
     """Expand the op's ERP options onto active machines, one option per machine, by id."""
     best: dict[str, ProcessingOption] = {}
-    for option in op.options:
+    for option, machines in _allowed(op, op.options, shop):
         substitute = None if option.work_center_id == op.work_center_id else option.work_center_id
-        for machine in _targets(option, shop):
+        for machine in machines:
             with_setup = machine.work_center_id not in shop.setup_centers
             candidate = _processing_option(option, machine, with_setup, shop.penalty, substitute)
             current = best.get(machine.id)
@@ -115,9 +129,31 @@ def preferred_machines(op: RoutingOperation, shop: ShopIndex) -> tuple[str, ...]
     """The op's active option machines, most preferred first (a center option: by id)."""
     ranked = sorted(op.options, key=lambda o: (o.preference, o.machine_id or "", o.work_center_id))
     found: dict[str, None] = {}
-    for option in ranked:
-        found.update(dict.fromkeys(machine.id for machine in _targets(option, shop)))
+    for _option, machines in _allowed(op, ranked, shop):
+        found.update(dict.fromkeys(machine.id for machine in machines))
     return tuple(found)
+
+
+def swap_vendors(
+    operations: Iterable[RoutingOperation], policy: ErpPolicy
+) -> tuple[RoutingOperation, ...]:
+    """The ops with each outside op at the vendor `vendor_swap` picks (work out already stays)."""
+    if policy.vendor_swap == "never":
+        return tuple(operations)
+    return tuple(
+        op
+        if op.outside is None or (isinstance(op, OrderOperation) and op.status == "in_process")
+        else op.model_copy(update={"outside": _fastest_vendor(op.outside, op.outside_alternates)})
+        for op in operations
+    )
+
+
+def _fastest_vendor(
+    original: OutsideProcess, alternates: tuple[OutsideProcess, ...]
+) -> OutsideProcess:
+    """The shortest lead; a tie keeps the original vendor, then the smallest vendor id."""
+    best = min(alternates, key=lambda o: (o.lead_seconds, o.vendor_id), default=original)
+    return best if best.lead_seconds < original.lead_seconds else original
 
 
 def walk_route(operations: Iterable[RoutingOperation]) -> RouteWalk:
@@ -200,6 +236,20 @@ def _operator_needs(
 def lot_fits_batch(op: RoutingOperation, quantity: float) -> bool:
     """A batch op is batched only when its lot fits the capacity; a bigger lot runs alone."""
     return op.batch is not None and quantity <= op.batch.capacity
+
+
+def _allowed(
+    op: RoutingOperation, options: Iterable[OperationOption], shop: ShopIndex
+) -> Iterator[tuple[OperationOption, tuple[Machine, ...]]]:
+    """Each option with the active machines the policy lets the op use, in `options` order."""
+    best = best_preference(op)
+    current = machine_in_use(op)
+    for option in options:
+        machines = _targets(option, shop)
+        if shop.use_alternates or option.preference == best:
+            yield option, machines
+        else:
+            yield option, tuple(machine for machine in machines if machine.id == current)
 
 
 def _targets(option: OperationOption, shop: ShopIndex) -> tuple[Machine, ...]:

@@ -87,6 +87,11 @@ RULES: dict[str, tuple[Severity, str]] = {
     "builder_invariant": ("hard", "the built request failed the TF-002 self-check"),
 }
 
+PREFERRED_INACTIVE = (
+    "every preferred machine of this open operation is inactive, and the profile does not "
+    "allow alternate machines"
+)
+
 LineKey = tuple[str, str, str]
 
 
@@ -109,6 +114,24 @@ def issue(code: str, path: str, lineage: Lineage | None) -> ErpIssue:
     """An issue whose severity and message come from the `RULES` table."""
     severity, message = RULES[code]
     return ErpIssue(code=code, severity=severity, path=path, lineage=lineage, message=message)
+
+
+def no_active_option(path: str, lineage: Lineage, use_alternates: bool) -> ErpIssue:
+    """The `no_active_option` issue; with alternates off its message says why none was used."""
+    found = issue("no_active_option", path, lineage)
+    return found if use_alternates else found.model_copy(update={"message": PREFERRED_INACTIVE})
+
+
+def best_preference(op: RoutingOperation) -> int:
+    """The op's lowest option `preference`, whether its machines are active or not."""
+    return min((option.preference for option in op.options), default=0)
+
+
+def machine_in_use(op: RoutingOperation) -> str | None:
+    """The machine an in-process op names as its own; None for any other op."""
+    if isinstance(op, OrderOperation) and op.status == "in_process":
+        return op.current_machine_id
+    return None
 
 
 def line_key(order_type: str, order_nbr: str, line_nbr: object) -> LineKey:
@@ -239,6 +262,9 @@ def _operation_refs(op: RoutingOperation, path: str, index: Index) -> Iterator[E
         vendor_path = f"{path}.outside.vendor_id"
         vendor_id = op.outside.vendor_id
         yield from _ref("unknown_vendor", index.vendors, vendor_id, vendor_path, lineage)
+    for k, other in enumerate(op.outside_alternates):
+        other_path = f"{path}.outside_alternates[{k}].vendor_id"
+        yield from _ref("unknown_vendor", index.vendors, other.vendor_id, other_path, lineage)
 
 
 def _option_refs(option: OperationOption, path: str, index: Index) -> Iterator[ErpIssue]:

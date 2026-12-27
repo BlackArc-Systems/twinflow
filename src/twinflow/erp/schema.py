@@ -35,6 +35,7 @@ ERP_SCHEMA_VERSION = "twinflow.erp/1"
 
 MAX_RECORDS = 100_000
 MAX_LINEAGE_KEY_PARTS = 8
+MAX_OUTSIDE_ALTERNATES = 100
 MINUTES_PER_DAY = 1440
 
 Severity = Literal["hard", "soft"]
@@ -175,7 +176,11 @@ class BatchSpec(_Contract):
 
 
 class RoutingOperation(_Contract):
-    """A standard routing step; at least one option unless it is an outside process."""
+    """A standard routing step; at least one option unless it is an outside process.
+
+    `outside_alternates` lists other vendors that can do an outside step. It is left out of
+    every dump while empty, so a snapshot stored before the field existed keeps its digest.
+    """
 
     op_id: Id
     sequence: NonNegInt
@@ -185,6 +190,9 @@ class RoutingOperation(_Contract):
     queue_seconds: NonNegFloat
     move_seconds: NonNegFloat
     outside: OutsideProcess | None = None
+    outside_alternates: tuple[OutsideProcess, ...] = Field(
+        default=(), max_length=MAX_OUTSIDE_ALTERNATES, exclude_if=lambda value: not value
+    )
     crew: CrewNeed | None = None
     batch: BatchSpec | None = None
     lineage: Lineage
@@ -193,6 +201,8 @@ class RoutingOperation(_Contract):
     def _option_or_outside(self) -> Self:
         if not self.options and self.outside is None:
             raise ValueError("an operation needs at least one option unless it is outside")
+        if self.outside_alternates and self.outside is None:
+            raise ValueError("outside_alternates need an outside process")
         return self
 
 

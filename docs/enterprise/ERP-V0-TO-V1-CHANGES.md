@@ -130,6 +130,7 @@ Every field of every `twinflow.erp` model, with whether it must be present and i
 | `RoutingOperation.queue_seconds` | required | float |
 | `RoutingOperation.move_seconds` | required | float |
 | `RoutingOperation.outside` | optional (default None) | OutsideProcess |
+| `RoutingOperation.outside_alternates` | optional (default ()) | tuple[OutsideProcess] |
 | `RoutingOperation.crew` | optional (default None) | CrewNeed |
 | `RoutingOperation.batch` | optional (default None) | BatchSpec |
 | `RoutingOperation.lineage` | required | Lineage |
@@ -146,6 +147,7 @@ Every field of every `twinflow.erp` model, with whether it must be present and i
 | `OrderOperation.queue_seconds` | required | float |
 | `OrderOperation.move_seconds` | required | float |
 | `OrderOperation.outside` | optional (default None) | OutsideProcess |
+| `OrderOperation.outside_alternates` | optional (default ()) | tuple[OutsideProcess] |
 | `OrderOperation.crew` | optional (default None) | CrewNeed |
 | `OrderOperation.batch` | optional (default None) | BatchSpec |
 | `OrderOperation.lineage` | required | Lineage |

@@ -33,6 +33,10 @@ ShiftCrossing = Literal["forbid", "pause", "finish_unattended"]
 """TF-002 `Operation.shift_crossing` values the builder may emit."""
 
 
+VendorSwapRule = Literal["never", "when_faster"]
+"""When an outside operation may go to one of its `outside_alternates`."""
+
+
 class ProfileError(ValueError):
     """A planning profile could not be parsed or validated; the message names the key path."""
 
@@ -53,6 +57,11 @@ class ErpPolicy(_Frozen):
     calendars run on to the expansion cap (`calendars.expansion_days`) so work that does not
     fit the window is planned late instead of failing. `hard_horizon = true` puts the wall
     back: calendars stop at the horizon and the problem carries `horizon_end`.
+
+    `use_alternates = false` keeps new work on its most preferred machines; `vendor_swap =
+    "when_faster"` sends outside work to the listed vendor with the shortest lead. Both are
+    left out of every dump at their default (`exclude_if`), so a profile signed before they
+    existed keeps its digest. Give any later field the same treatment.
     """
 
     class_weights: dict[Id, WeightClass] = Field(default_factory=dict)
@@ -70,6 +79,8 @@ class ErpPolicy(_Frozen):
     use_overtime: StrictBool = True
     shift_crossing_default: ShiftCrossing = "pause"
     batch_shift_crossing: ShiftCrossing = "finish_unattended"
+    use_alternates: StrictBool = Field(default=True, exclude_if=lambda value: value is True)
+    vendor_swap: VendorSwapRule = Field(default="never", exclude_if=lambda value: value == "never")
 
 
 class PlanningProfile(_Frozen):

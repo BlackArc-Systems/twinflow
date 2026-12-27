@@ -152,6 +152,7 @@ A standard routing step; at least one option unless it is an outside process.
 | `queue_seconds` | number >= 0 | yes |
 | `move_seconds` | number >= 0 | yes |
 | `outside` | `OutsideProcess` or null | no (default null) |
+| `outside_alternates` | list of `OutsideProcess` | no (default empty) |
 | `crew` | `CrewNeed` or null | no (default null) |
 | `batch` | `BatchSpec` or null | no (default null) |
 | `lineage` | `Lineage` | yes |
@@ -348,6 +349,7 @@ A routing step on a released order, with its progress on the floor.
 | `queue_seconds` | number >= 0 | yes |
 | `move_seconds` | number >= 0 | yes |
 | `outside` | `OutsideProcess` or null | no (default null) |
+| `outside_alternates` | list of `OutsideProcess` | no (default empty) |
 | `crew` | `CrewNeed` or null | no (default null) |
 | `batch` | `BatchSpec` or null | no (default null) |
 | `lineage` | `Lineage` | yes |
@@ -461,6 +463,8 @@ On-hand quantity of an item, optionally per site.
 
 - `ProductionOrder.operations` needs at least one operation, and each `op_id` in an order must be unique.
 - A `RoutingOperation` or `OrderOperation` needs at least one `options` entry unless it has `outside`. An outside operation uses no plant machine.
+- `outside_alternates` lists up to 100 other vendors that can do an outside step, each with its own `lead_seconds`. It is only valid with `outside`. The builder uses it when the profile sets `vendor_swap = "when_faster"`: the shortest lead wins, a tie keeps the original vendor, and the build result lists every swap in `vendor_swaps`. Work already at the vendor stays there.
+- With `use_alternates = false` in the profile, the builder uses only the options with the lowest `preference`. If all their machines are inactive, the build stops with `no_active_option`. Work already running on an alternate machine stays there.
 - An `OperationOption` with `machine_id` null means any active machine of its work center. `preference` 0 is the primary option, 1 and up are alternates. The builder adds `alternate_penalty_seconds` from the profile when an alternate is used. An option may sit on another work center than its operation (a substitute center); the operation keeps its own center as the primary one, and a substitute machine takes its own center's setup function.
 - `OrderOperation` extends `RoutingOperation` with progress on the floor. `qty_remaining` must not exceed `qty_to_produce`.
 - A machine's `overtime` replaces its work center's overtime. `cost_multiplier` is at least 1 (1.5 for time and a half).

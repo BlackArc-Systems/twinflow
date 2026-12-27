@@ -29,12 +29,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Hashable, Iterable
+from collections.abc import Hashable, Iterable, Iterator, Sequence
 from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
 
-from twinflow.erp._checks import issue
+from twinflow.erp._checks import DONE_OPERATION_STATUSES, issue, no_active_option
 from twinflow.erp._jobs import JobHead, build_job, job_heads, jobs_order, running_machines
 from twinflow.erp._machine_calendars import machine_calendars
 from twinflow.erp._operations import (
@@ -42,14 +42,15 @@ from twinflow.erp._operations import (
     build_shop_index,
     make_operation,
     processing_options,
+    swap_vendors,
     walk_route,
 )
 from twinflow.erp._paused import off_shift_pools, paused_locks
 from twinflow.erp.calendars import horizon_seconds
 from twinflow.erp.issues import ErpIssue
 from twinflow.erp.materials import material_ready_times
-from twinflow.erp.profile import PlanningProfile, profile_digest
-from twinflow.erp.schema import ErpSnapshot, Lineage, Routing
+from twinflow.erp.profile import ErpPolicy, PlanningProfile, profile_digest
+from twinflow.erp.schema import ErpSnapshot, Lineage, Routing, RoutingOperation
 from twinflow.erp.validate import validate_snapshot
 from twinflow.scheduling import parse_request
 from twinflow.scheduling.model import (
@@ -71,8 +72,10 @@ __all__ = [
     "BUILDER_VERSION",
     "BuildResult",
     "RushOrder",
+    "VendorSwap",
     "build_problem_from_erp",
     "build_rush_job",
+    "rush_vendor_swaps",
 ]
 
 BUILDER_VERSION = "erp-build-1"
@@ -81,11 +84,24 @@ REQUEST_SCHEMA_VERSION: Literal["2.0"] = "2.0"
 _SEVERITY_RANK = {"hard": 0, "soft": 1}
 
 
+class VendorSwap(BaseModel):
+    """An outside operation planned at a faster vendor than the one the ERP names."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: str
+    from_vendor_id: str
+    to_vendor_id: str
+    from_lead_seconds: float
+    to_lead_seconds: float
+
+
 class BuildResult(BaseModel):
     """The outcome of one build: a ready request, or the hard issues that block it.
 
     `horizon_seconds` is the planning window length (`profile.erp.horizon_days` real days),
-    in both horizon modes; plans flag jobs that end past it (ruling A).
+    in both horizon modes; plans flag jobs that end past it (ruling A). `vendor_swaps` names
+    every outside op that `vendor_swap = "when_faster"` moved to another vendor.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -100,6 +116,7 @@ class BuildResult(BaseModel):
     counts: dict[str, int]
     lineage_index: dict[str, Lineage]
     horizon_seconds: float
+    vendor_swaps: tuple[VendorSwap, ...] = ()
 
 
 class RushOrder(BaseModel):
@@ -141,12 +158,13 @@ def build_rush_job(
     if routing is None:
         return (issue("no_routing", "$.routings", None),)
     shop = build_shop_index(snapshot, profile.erp)
-    walk = walk_route(routing.operations)
+    walk = walk_route(swap_vendors(routing.operations, profile.erp))
     operations = []
     for step in walk.steps:
         options = processing_options(step.op, shop)
         if not options:
-            return (issue("no_active_option", "$.routings", step.op.lineage),)
+            alternates = profile.erp.use_alternates
+            return (no_active_option("$.routings", step.op.lineage, alternates),)
         operations.append(
             make_operation(
                 rush.order_id,
@@ -169,6 +187,16 @@ def build_rush_job(
         due=due,
         operations=tuple(operations),
     )
+
+
+def rush_vendor_swaps(
+    snapshot: ErpSnapshot, profile: PlanningProfile, rush: RushOrder
+) -> tuple[VendorSwap, ...]:
+    """The vendor swaps inside the job `build_rush_job` gives for the same arguments."""
+    routing = _rush_routing(snapshot, rush)
+    if routing is None:
+        return ()
+    return tuple(_vendor_swaps(rush.order_id, routing.operations, profile.erp))
 
 
 # --- build steps -------------------------------------------------------------------------------
@@ -215,7 +243,32 @@ def _build(
         counts=_counts(problem, heads),
         lineage_index=_lineage_index(heads),
         horizon_seconds=window,
+        vendor_swaps=tuple(
+            swap
+            for head in heads
+            for swap in _vendor_swaps(
+                head.order.id,
+                [op for op in head.order.operations if op.status not in DONE_OPERATION_STATUSES],
+                policy,
+            )
+        ),
     )
+
+
+def _vendor_swaps(
+    job_id: str, operations: Sequence[RoutingOperation], policy: ErpPolicy
+) -> Iterator[VendorSwap]:
+    """One record per op of the job that `swap_vendors` sends to another vendor."""
+    for before, after in zip(operations, swap_vendors(operations, policy), strict=True):
+        if before.outside is None or after.outside is None or before.outside == after.outside:
+            continue
+        yield VendorSwap(
+            operation_id=f"{job_id}:{before.op_id}",
+            from_vendor_id=before.outside.vendor_id,
+            to_vendor_id=after.outside.vendor_id,
+            from_lead_seconds=before.outside.lead_seconds,
+            to_lead_seconds=after.outside.lead_seconds,
+        )
 
 
 def _problem(
