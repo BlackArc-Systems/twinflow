@@ -31,6 +31,8 @@ What is left is tested on calendars and crews, the rest of the plan staying wher
 that starts at `now` or was already running. With a detached setup the bounds hold for the
 end of the setup, so the start may come earlier by the setup's length.
 
+**late_jobs** lists the jobs that finish after their due date, without the chains.
+
 **order_facts** describes two operations on one machine, the one that ran first first.
 """
 
@@ -113,6 +115,16 @@ class JobLink:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class JobLateness:
+    """A job that finishes `seconds_late` (above 0) after its due date."""
+
+    job_id: str
+    due: float
+    completion: float
+    seconds_late: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LateFacts:
     """When a job finishes against its due date, and the chain back from its last operation.
 
@@ -180,10 +192,36 @@ def late_facts(problem: CompiledProblem, schedule: Schedule, job_id: str) -> Lat
     chain = [_link(plan, last.operation_id)]
     while chain[-1].predecessor_id is not None:
         chain.append(_link(plan, chain[-1].predecessor_id))
-    late = 0.0 if job.due is None else max(0.0, last.end - job.due)
     return LateFacts(
-        job_id=job_id, due=job.due, completion=last.end, seconds_late=late, chain=tuple(chain)
+        job_id=job_id,
+        due=job.due,
+        completion=last.end,
+        seconds_late=_seconds_late(job.due, last.end),
+        chain=tuple(chain),
     )
+
+
+def late_jobs(problem: CompiledProblem, schedule: Schedule) -> tuple[JobLateness, ...]:
+    """The jobs that finish after their due date, by job id; jobs without a due are left out.
+
+    The times are those of `late_facts`. One pass over the schedule, no chains.
+    """
+    index = ProblemIndex.build(problem.problem)
+    completion: dict[str, float] = {}
+    for a in schedule.assignments:
+        job_id = index.job_of(a.operation_id)
+        completion[job_id] = max(completion.get(job_id, a.end), a.end)
+    late: list[JobLateness] = []
+    for job_id, end in sorted(completion.items()):
+        due = index.due(job_id)
+        seconds = _seconds_late(due, end)
+        if due is not None and seconds > 0:
+            late.append(JobLateness(job_id=job_id, due=due, completion=end, seconds_late=seconds))
+    return tuple(late)
+
+
+def _seconds_late(due: float | None, completion: float) -> float:
+    return 0.0 if due is None else max(0.0, completion - due)
 
 
 def order_facts(

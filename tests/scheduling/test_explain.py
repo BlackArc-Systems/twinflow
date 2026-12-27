@@ -13,7 +13,7 @@ import pytest
 import test_properties
 from kernel_cases import compile_request, machine, op, request_from
 
-from twinflow.scheduling.explain import JobLink, late_facts, order_facts
+from twinflow.scheduling.explain import JobLateness, JobLink, late_facts, late_jobs, order_facts
 from twinflow.scheduling.model import Assignment, CompiledProblem, Schedule
 from twinflow.scheduling.solver import solve
 from twinflow.scheduling.verifier import verify
@@ -287,6 +287,33 @@ def test_waits_always_add_up_on_generated_plans(seed: int) -> None:
             assert all(w.seconds > 0 for w in link.waits)
             total = link.waiting_from + sum(w.seconds for w in link.waits)
             assert total == pytest.approx(link.start, abs=1e-5)
+
+
+# --- late_jobs ------------------------------------------------------------------------------------
+
+
+def test_late_jobs_lists_only_the_late_ones_by_job_id() -> None:
+    # Z ends 10 (due 4), A ends 30 (due 25), B is exactly on time, C has no due date
+    case = _case(
+        [
+            _job("Z", op("Z-1", {"M1": 10}), due=4),
+            _job("B", op("B-1", {"M1": 10}), due=20),
+            _job("A", op("A-1", {"M1": 10}), due=25),
+            _job("C", op("C-1", {"M1": 10})),
+        ],
+        [
+            ("Z-1", "M1", 0, 0, 10),
+            ("B-1", "M1", 10, 10, 20),
+            ("A-1", "M1", 20, 20, 30),
+            ("C-1", "M1", 30, 30, 40),
+        ],
+    )
+    late = late_jobs(*case)
+    assert late == (
+        JobLateness(job_id="A", due=25, completion=30, seconds_late=5),
+        JobLateness(job_id="Z", due=4, completion=10, seconds_late=6),
+    )
+    assert [late_facts(*case, j.job_id).seconds_late for j in late] == [5, 6]
 
 
 # --- order_facts ----------------------------------------------------------------------------------
