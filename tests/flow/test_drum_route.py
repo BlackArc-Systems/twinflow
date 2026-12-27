@@ -10,6 +10,7 @@ from _flow_shop import order, snapshot, step
 
 from twinflow.erp.schema import ErpSnapshot
 from twinflow.flow.plan import plan
+from twinflow.flow.reschedule import Rush, react
 from twinflow.flow.scenarios import Scenario, what_if
 from twinflow.scheduling import DRUM_SHARE, solve_with_drum
 
@@ -72,3 +73,16 @@ def test_the_drum_solvers_count_as_a_change_only_with_a_drum() -> None:
     without = what_if(_shop(), _policy(None, "spt"), [change])
     assert not with_drum.scenarios[0].same_as_base
     assert without.scenarios[0].same_as_base
+
+
+@pytest.mark.parametrize("on_rush", ["insert", "replan"])
+def test_react_says_that_the_drum_was_not_planned_first(on_rush: str) -> None:
+    policy = {**_policy("OVEN", "spt"), "reschedule": {"on_rush": on_rush}}
+    released = plan(_shop(), _policy(None, "spt"))
+    note = "OVEN was not planned first, because replans and rush inserts skip the drum step"
+    answer = react(_shop(), released, [Rush(order="WO-2")], policy)
+    assert answer.plan.source.method.startswith("reschedule/")
+    assert "drum" not in answer.plan.source.method
+    assert note in answer.reason
+    policy["constraints"] = {}
+    assert note not in react(_shop(), released, [Rush(order="WO-2")], policy).reason

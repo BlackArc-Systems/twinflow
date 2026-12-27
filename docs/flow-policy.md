@@ -70,6 +70,7 @@ All in `twinflow.flow`, each taking `policy` as a preset name or a full policy:
 - `plan` and `what_if` plan the drum first when `constraints.drum_center` is set: `solvers.drum` for
   the drum, then `solvers.daily` or `solvers.what_if` for the rest. Replans and rush inserts do not
   use the drum step, because planning the drum again from zero would move more released work.
+  `react` says so in its reason.
 - `plan`, `react` and `what_if` take `overrides`, a planner's own orders such as an expedite. They
   go to the engine unchanged. `react` uses them only when the events call for a new plan.
 - `react(snapshot, previous_plan, events, policy, ...)`: `decide(events, policy)` picks the action
