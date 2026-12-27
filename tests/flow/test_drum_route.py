@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 from typing import Any
 
+import pytest
 from _flow_shop import order, snapshot, step
 
 from twinflow.erp.schema import ErpSnapshot
 from twinflow.flow.plan import plan
 from twinflow.flow.scenarios import Scenario, what_if
+from twinflow.scheduling import DRUM_SHARE, solve_with_drum
 
 MACHINES = {"CUT-1": "CUT", "CUT-2": "CUT", "OVEN-1": "OVEN"}
 
@@ -46,6 +49,21 @@ def test_an_unknown_drum_center_is_refused_by_name() -> None:
     answer = plan(_shop(), _policy("KILN", "spt"))
     assert answer.status == "refused"
     assert "unknown_drum_center" in {issue.code for issue in answer.issues}
+
+
+def test_the_drum_share_of_the_budget_reaches_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[float] = []
+
+    def spy(*args: Any, **options: Any) -> Any:
+        seen.append(options["drum_share"])
+        return solve_with_drum(*args, **options)
+
+    monkeypatch.setattr(import_module("twinflow.flow.plan"), "solve_with_drum", spy)
+    policy = _policy("OVEN", "spt")
+    assert plan(_shop(), policy).status == "planned"
+    policy["solvers"]["drum_share"] = 0.6
+    assert plan(_shop(), policy).status == "planned"
+    assert seen == [DRUM_SHARE, 0.6]
 
 
 def test_the_drum_solvers_count_as_a_change_only_with_a_drum() -> None:

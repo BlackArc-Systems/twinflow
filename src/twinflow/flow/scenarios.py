@@ -124,7 +124,7 @@ def _what_if_reads(policy: SchedulingPolicy) -> tuple[Any, ...]:
         to_profile(policy, "what_if"),
         policy.constraints.max_family_campaign,
         solvers.learning,
-        (center, solvers.drum) if center is not None else None,
+        (center, solvers.drum, solvers.drum_share) if center is not None else None,
     )
 
 

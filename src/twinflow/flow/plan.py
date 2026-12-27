@@ -117,6 +117,7 @@ def run_job(
             drum,
             drum_pipelines=policy.solvers.drum,
             rest_pipelines=request.profile.default_portfolio,
+            drum_share=policy.solvers.drum_share,
             seed=seed,
             k_lookup=cast(Any, k_lookup),
         )

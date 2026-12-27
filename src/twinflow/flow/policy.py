@@ -25,6 +25,7 @@ from pydantic_core import PydanticCustomError
 
 from twinflow.erp.profile import ErpPolicy, ShiftCrossing
 from twinflow.scheduling import (
+    DRUM_SHARE,
     Id,
     Lexicographic,
     LexicographicLevel,
@@ -154,7 +155,7 @@ class RescheduleSettings(_Settings):
 
 
 class Budgets(_Settings):
-    """Seconds each job may spend solving. The drum step takes its share of `daily`."""
+    """Seconds each job may spend solving, its drum step included."""
 
     daily: Budget = _ENGINE.time_budget_seconds
     what_if: Budget = _ENGINE.time_budget_seconds
@@ -169,6 +170,8 @@ class SolverSettings(_Settings):
     what_if: Pipelines = _ENGINE.default_portfolio
     reschedule: Pipelines = (RESCHEDULE, *_ENGINE.default_portfolio)
     budget_seconds: Budgets = Budgets()
+    drum_share: float = Field(default=DRUM_SHARE, gt=0, lt=1)
+    """Share of the budget that the drum step may use."""
     workers: int = Field(default=_ENGINE.workers, ge=1, le=16)
     params: MethodParams = Field(default_factory=dict, max_length=MAX_SOLVERS)
     tie_break: Literal["op_id", "due", "release", "weight"] = "op_id"

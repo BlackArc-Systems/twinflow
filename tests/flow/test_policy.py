@@ -148,3 +148,8 @@ def test_a_campaign_limit_is_refused_with_a_solver_that_cannot_keep_it() -> None
         constraints=limit, setups={"family_param": "color"}, solvers=able, reschedule=replan
     )
     assert policy.constraints.max_family_campaign == 3
+
+
+@pytest.mark.parametrize("share", [0, 1])
+def test_the_drum_share_is_strictly_between_nothing_and_everything(share: float) -> None:
+    assert _refusal(solvers={"drum_share": share}) in ("greater_than", "less_than")
