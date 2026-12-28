@@ -12,8 +12,9 @@ dispatch kernel:
 3. **Forward.** A job with a step that would start before `now`, its release, its machine is
    free, or a fixed step before it is done, is taken out whole. So is every job that waits on
    such a job. Those jobs, and the ones without a due date, are placed one after another in
-   rule order: each step on the machine where it ends first, in the first gap that holds it.
-   `Schedule.moved_forward` names the ones with a due date.
+   rule order (first the jobs with work ahead of a pinned step): each step on the machine
+   where it ends first, in the first gap that holds it. `Schedule.moved_forward` names the
+   ones with a due date.
 
 The rule is read once per step and machine, as of `now`, with every step waiting. The backward
 pass takes the lowest priority first, so the finished sequence reads in rule order. Equal
@@ -39,6 +40,7 @@ from dataclasses import dataclass, replace
 from typing import ClassVar
 
 from twinflow.scheduling import registry
+from twinflow.scheduling.calendar_math import next_working
 from twinflow.scheduling.kernel.decode import Decoded
 from twinflow.scheduling.kernel.dispatch import (
     Dispatched,
@@ -169,9 +171,7 @@ class _Planner:
             result = self._attempt()
             if not isinstance(result, _TooSoon):
                 return result
-            pin = self._index.ops[result.step].pin
-            latest = pin.latest_start if pin else None
-            if latest is None or result.not_before > latest + _SLACK:
+            if result.not_before > _latest_start(self._index.ops[result.step]) + _SLACK:
                 op_id = self._index.op_ids[result.step]
                 message = f"{op_id}: the work before it is not done at its fixed start"
                 return _issue("no_feasible_slot", op_id, message)
@@ -210,13 +210,10 @@ class _Planner:
         """Spans of the running and pinned steps; free steps are not waited for."""
         index = self._index
         fixed = {p for p, op in enumerate(index.ops) if _is_fixed(op)}
-        # At the same start, a step without work goes in front of the longer one.
+        # The step that must start first goes first, so a wide window never takes the place of
+        # a locked step. At the same start, a step without work goes in front of the longer one.
         keys = {
-            p: (
-                max(_earliest(index, index.ops[p]), self._not_before.get(p, -math.inf)),
-                index.ops[p].options[0].run,
-                float(p),
-            )
+            p: (_latest_start(index.ops[p]), index.ops[p].options[0].run, float(p))
             for p in fixed
             if index.ops[p].in_progress is None
         }
@@ -247,7 +244,7 @@ class _Planner:
             span = self._fixed.get(p)
             if span is None and due is not None:
                 ops.append(self._reversed_op(op, due, waits_for.get(p, [])))
-            elif span is not None and op.in_progress is None and span.end > span.start:
+            elif span is not None and op.in_progress is None:
                 ops.append(_block(op, span, index))
         mirror = replace(
             index.with_ops(ops),
@@ -363,13 +360,23 @@ class _Planner:
         return self._fill(ops, keys)
 
     def _job_ranks(self, jobs: Collection[int]) -> dict[int, float]:
-        """Place of each job in rule order, read from the steps it can begin with."""
+        """Place of each job in rule order, read from the steps it can begin with.
+
+        Jobs with a pinned step that waits for their free work go first, the earliest pin first.
+        """
         index = self._index
+        pinned_at: dict[int, float] = {}
+        for p in self._fixed:
+            for link in index.ops[p].predecessors:
+                if link.pred_pos not in self._fixed:
+                    job = index.ops[link.pred_pos].job_pos
+                    latest = _latest_start(index.ops[p])
+                    pinned_at[job] = min(latest, pinned_at.get(job, math.inf))
 
         def key(j: int) -> Key:
             free = [p for p in index.jobs[j].ops if p not in self._fixed]
             first = [p for p in free if not _links_to(index.ops[p], free)]
-            return min(
+            by_rule: Key = min(
                 (
                     self._order.key(index.op_ids[p], option.machine_id)
                     for p in first
@@ -377,6 +384,7 @@ class _Planner:
                 ),
                 default=(),
             )
+            return (pinned_at.get(j, math.inf), *by_rule)
 
         return {j: float(rank) for rank, j in enumerate(sorted(jobs, key=key))}
 
@@ -454,6 +462,12 @@ def _is_fixed(op: OpData) -> bool:
     return op.in_progress is not None or (op.pin is not None and op.pin.latest_start is not None)
 
 
+def _latest_start(op: OpData) -> float:
+    """The latest start the pin allows; -inf for a step that is not pinned to a start."""
+    latest = op.pin.latest_start if op.pin else None
+    return -math.inf if latest is None else latest
+
+
 def _earliest(index: ProblemIndex, op: OpData) -> float:
     """The latest of `now`, the step's release and its pin's earliest start."""
     pinned = op.pin.earliest_start if op.pin else None
@@ -478,12 +492,18 @@ def _pinned(op: OpData, span: _Span, index: ProblemIndex, links: tuple[Link, ...
 def _block(op: OpData, span: _Span, index: ProblemIndex) -> OpData:
     """A fixed step in reversed time: its machine is taken for exactly that long.
 
+    A step without work at an opening is held at the closing before it: nothing may cross it.
     Its crew is not asked for here: `hold_crew` takes it before anything is placed.
     """
-    held = _pinned(op, _Span(span.machine, -span.end, -span.start), index, ())
+    run = span.end - span.start
+    calendar = _reversed_calendar(index.machines[span.machine].calendar)
+    start = -span.end if run else next_working(calendar, -span.end)
+    if start is None:
+        raise AssertionError(f"{op.id}: reversed time has no end")
+    held = _pinned(op, _Span(span.machine, start, start + run), index, ())
     return replace(
         held,
-        options=(replace(held.options[0], run=span.end - span.start),),
+        options=(replace(held.options[0], run=run),),
         release=-math.inf,
         local_due=None,
         operator_needs=(),
