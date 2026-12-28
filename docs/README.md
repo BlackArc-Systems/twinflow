@@ -74,6 +74,7 @@ shows a machining cell.
 | [adapters.md](adapters.md) | Integration surfaces: ERP/MES connectors, demand, forecasting, plan-vs-actual |
 | [api.md](api.md) | The local REST API, endpoints and job polling |
 | [flow-policy.md](flow-policy.md) | The scheduling policy: which settings a planner controls and what the engine does with them |
+| [demand-forecast.md](demand-forecast.md) | Demand per item and warehouse for coming weeks or months, with the method and its error |
 | [architecture.md](architecture.md) | The five-layer design, for developers |
 
 ## The shape of the system

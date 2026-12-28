@@ -7,6 +7,7 @@ integration is a single class and one `register(...)` call, never a core change:
   `ResultSink`, `ActualSource`, with a `FieldMapping` onto the canonical plan contract.
 - **demand**: generate a plan from a product mix + arrival process (`DemandGenerator`).
 - **forecast**: feed a demand/lead-time forecast in (`Forecaster`).
+- **demand_forecast**: the demand of coming periods per item, by backtest (`forecast_demand`).
 - **reconcile**: plan-vs-actual variance from a real event log.
 - **fulfillment**: orders & deliveries KPIs (fill rate, on-time delivery, backorders).
 
@@ -34,6 +35,7 @@ from twinflow.adapters.demand import (
     FixedDemand,
     PoissonDemand,
 )
+from twinflow.adapters.demand_forecast import DemandForecast, DemandRecord, forecast_demand
 from twinflow.adapters.forecast import (
     FORECASTERS,
     Forecaster,
@@ -51,7 +53,9 @@ __all__ = [
     "RESULT_SINKS",
     "ActualSource",
     "CsvPlanSource",
+    "DemandForecast",
     "DemandGenerator",
+    "DemandRecord",
     "FieldMapping",
     "FixedDemand",
     "Forecaster",
@@ -65,5 +69,6 @@ __all__ = [
     "ResultSink",
     "Variance",
     "compute_fulfillment",
+    "forecast_demand",
     "reconcile",
 ]

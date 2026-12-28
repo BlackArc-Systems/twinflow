@@ -68,6 +68,9 @@ plan = PoissonDemand(parts=("shaft", "bracket"), rate=0.01, horizon=3600, lead_t
 `moving_average`. A forecast can supply the arrival rate or order size a demand
 generator uses. **To add Prophet/ARIMA:** implement `Forecaster` and register it.
 
+For the demand of coming weeks or months per item and warehouse, with a backtest error, see
+[demand-forecast.md](demand-forecast.md).
+
 ## Reconcile: plan vs actual
 
 `reconcile(planned_kpis, actual_kpis) -> Variance`. The actual `KpiSet` comes from
