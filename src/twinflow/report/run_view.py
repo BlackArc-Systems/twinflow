@@ -243,8 +243,14 @@ class _Builder:
                 else f"Likely {self.amount(room, 1)} late."
             )
             return f"{first} It waits in line at the {name}." if name else first
-        if room < 0 and (late_chance or 0.0) >= DEFAULT_REPORT_ALERTS.risk_chance:
-            return f"Likely {self.amount(room, 1)} late."  # fine only by a raised risk limit
+        if room < 0 and late_chance is not None:
+            if late_chance >= DEFAULT_REPORT_ALERTS.risk_chance:
+                return f"Likely {self.amount(room, 1)} late."  # fine only by a raised risk limit
+            # A few very late runs pull the average past the due time.
+            return (
+                f"On time in {round((1 - late_chance) * 100)}% of test runs, "
+                f"but {self.amount(room, 1)} late on average."
+            )
         first = f"Done {self.amount(room, 0)} early."
         if where and where["centre"] != choke:
             return f"{first} The {name} has room."

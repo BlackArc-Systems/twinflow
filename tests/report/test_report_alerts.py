@@ -185,3 +185,10 @@ def test_a_low_late_limit_does_not_claim_most_of_the_runs(folder: Path) -> None:
 
 def test_a_high_risk_limit_does_not_call_a_late_order_early(folder: Path) -> None:
     assert _reason(folder, 4200.0, risk_chance=0.45).startswith("Likely 10.0 min late.")
+
+
+def test_a_few_very_late_runs_do_not_read_as_early(folder: Path) -> None:
+    detail = json.loads((folder / "run_detail.json").read_text())
+    detail["per_rep"]["due_state_by_order"]["wo-1"] = ["late"] + ["on_time"] * 9
+    (folder / "run_detail.json").write_text(json.dumps(detail), encoding="utf-8")
+    assert _reason(folder, 4200.0) == ("On time in 90% of test runs, but 10.0 min late on average.")
