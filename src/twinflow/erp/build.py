@@ -85,6 +85,8 @@ __all__ = [
     "build_problem_from_erp",
     "build_rush_job",
     "due_after_calendar",
+    "far_due",
+    "find_routing",
     "rush_vendor_swaps",
 ]
 
@@ -179,7 +181,7 @@ def build_rush_job(
     `routing_id` picks a routing of the item; without it the item's smallest routing id wins.
     The job takes the rush class, `release` 0 and `due` = real seconds from `as_of`.
     """
-    routing = _rush_routing(snapshot, rush)
+    routing = find_routing(snapshot, rush.item_id, rush.routing_id)
     if routing is None:
         return (issue("no_routing", "$.routings", None),)
     if len({op.op_id for op in routing.operations}) < len(routing.operations):
@@ -226,21 +228,20 @@ def due_after_calendar(
 
     "As late as possible" has no answer for them, so a caller refuses to plan them backward.
     """
-    end = expansion_seconds(policy)
-    late = {
-        job.id: job.due
-        for job in problem.jobs
-        if job.status == "open" and job.due is not None and job.due > end
-    }
-    return tuple(
-        FarDue(
-            order=head.order.id,
-            day=head.due_day,
-            horizon_days=horizon_days_for(late[head.order.id], policy),
-            limit_days=calendar_limit_days(policy),
-        )
-        for head in job_heads(snapshot, policy)
-        if head.order.id in late and head.due_day is not None
+    open_jobs = {job.id for job in problem.jobs if job.status == "open"}
+    heads = (head for head in job_heads(snapshot, policy) if head.order.id in open_jobs)
+    return tuple(far for head in heads if (far := far_due(head, policy)) is not None)
+
+
+def far_due(head: JobHead, policy: ErpPolicy) -> FarDue | None:
+    """The due date of an order when it is after the calendars end; None when it is not."""
+    if head.due is None or head.due_day is None or head.due <= expansion_seconds(policy):
+        return None
+    return FarDue(
+        order=head.order.id,
+        day=head.due_day,
+        horizon_days=horizon_days_for(head.due, policy),
+        limit_days=calendar_limit_days(policy),
     )
 
 
@@ -248,7 +249,7 @@ def rush_vendor_swaps(
     snapshot: ErpSnapshot, profile: PlanningProfile, rush: RushOrder
 ) -> tuple[VendorSwap, ...]:
     """The vendor swaps inside the job `build_rush_job` gives for the same arguments."""
-    routing = _rush_routing(snapshot, rush)
+    routing = find_routing(snapshot, rush.item_id, rush.routing_id)
     if routing is None:
         return ()
     return tuple(_vendor_swaps(rush.order_id, routing.operations, profile.erp))
@@ -408,15 +409,18 @@ def _work_centers(
     )
 
 
-def _rush_routing(snapshot: ErpSnapshot, rush: RushOrder) -> Routing | None:
-    """The named routing when it belongs to the item, else the item's smallest routing id."""
+def find_routing(snapshot: ErpSnapshot, item: str | None, routing_id: str | None) -> Routing | None:
+    """The named routing when it belongs to the item, else the item's smallest routing id.
+
+    Without an item the routing's name is enough.
+    """
     routings = sorted(
-        (routing for routing in snapshot.routings if routing.item_id == rush.item_id),
+        (routing for routing in snapshot.routings if item is None or routing.item_id == item),
         key=lambda routing: routing.id,
     )
-    if rush.routing_id is None:
+    if routing_id is None:
         return routings[0] if routings else None
-    return next((routing for routing in routings if routing.id == rush.routing_id), None)
+    return next((routing for routing in routings if routing.id == routing_id), None)
 
 
 # --- envelope ----------------------------------------------------------------------------------

@@ -18,7 +18,7 @@ With `whole_seconds` each of those times rounds up to a whole second on its own.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 
@@ -34,6 +34,7 @@ __all__ = [
     "RouteWalk",
     "VendorPath",
     "is_live",
+    "kept_predecessors",
     "live_predecessors",
     "route_issues",
     "seconds_under",
@@ -123,17 +124,24 @@ def route_issues(
 
 def live_predecessors(operations: Iterable[RoutingOperation]) -> dict[str, tuple[str, ...]]:
     """The live steps right before each live step, in-plant or at a vendor, by op id."""
+    return kept_predecessors(operations, is_live)
+
+
+def kept_predecessors(
+    operations: Iterable[RoutingOperation], keep: Callable[[RoutingOperation], bool]
+) -> dict[str, tuple[str, ...]]:
+    """The kept steps right before each kept step; one left out passes on what it followed."""
     by_id = {op.op_id: op for op in operations}
     before = _predecessors(by_id.values())
     found: dict[str, tuple[str, ...]] = {}
     for op_id in _in_order(before):
         ids = (
-            live
+            kept
             for previous in before[op_id]
-            for live in ((previous,) if is_live(by_id[previous]) else found[previous])
+            for kept in ((previous,) if keep(by_id[previous]) else found[previous])
         )
         found[op_id] = tuple(dict.fromkeys(ids))
-    return {op_id: ids for op_id, ids in found.items() if is_live(by_id[op_id])}
+    return {op_id: ids for op_id, ids in found.items() if keep(by_id[op_id])}
 
 
 def vendor_lead(vendors: VendorPath, policy: ErpPolicy) -> float:

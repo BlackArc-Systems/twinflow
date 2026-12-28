@@ -48,6 +48,7 @@ from zoneinfo import ZoneInfo
 from twinflow.erp.issues import ErpIssue
 from twinflow.erp.profile import ErpPolicy
 from twinflow.erp.schema import ErpSnapshot, MaterialRequirement, ProductionOrder, PurchaseLine
+from twinflow.scheduling import MissingItem
 
 __all__ = ["MaterialPlan", "ReadyKey", "material_ready_times", "start_of_day_seconds"]
 
@@ -62,11 +63,12 @@ class MaterialPlan:
     """Ready times per `(order_id, op_id | None)`, held order ids, and soft issues.
 
     `completed_by` names the purchase order that brings the last missing piece of a need; a need
-    that stock covers has none.
+    that stock covers has none. `missing` lists the items of a need that are not in stock now.
     """
 
     ready: dict[ReadyKey, float]
     completed_by: dict[ReadyKey, str]
+    missing: dict[ReadyKey, tuple[MissingItem, ...]]
     held_orders: frozenset[str]
     issues: tuple[ErpIssue, ...]
 
@@ -109,6 +111,7 @@ def material_ready_times(
     demand: defaultdict[str, float] = defaultdict(float)
     ready: dict[ReadyKey, float] = {}
     completed_by: dict[ReadyKey, str] = {}
+    missing: defaultdict[ReadyKey, list[MissingItem]] = defaultdict(list)
     held: set[str] = set()
     for order_id in jobs_order:
         if order_id not in orders:
@@ -121,9 +124,12 @@ def material_ready_times(
             demand[requirement.item_id] += remaining
             timeline = timelines.get(requirement.item_id)
             supply = timeline.covering(demand[requirement.item_id]) if timeline else None
+            key = (order.id, requirement.op_id)
+            if supply is None or supply.time > 0:
+                when = None if supply is None else supply.time
+                missing[key].append(MissingItem(item=requirement.item_id, ready=when))
             if supply is not None:
                 # An op (or release) needing several items waits for the last one covered.
-                key = (order.id, requirement.op_id)
                 if key not in ready or supply.time > ready[key]:
                     ready[key] = supply.time
                     completed_by[key] = supply.purchase_order
@@ -134,6 +140,7 @@ def material_ready_times(
     return MaterialPlan(
         ready=ready,
         completed_by={key: number for key, number in completed_by.items() if number},
+        missing={key: tuple(items) for key, items in missing.items()},
         held_orders=frozenset(held),
         issues=tuple(issues),
     )
