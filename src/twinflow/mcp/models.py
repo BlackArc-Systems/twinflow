@@ -18,8 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from twinflow.application.artifacts import ArtifactKind
 from twinflow.application.decision_tools import OperationalSnapshotRequest
 from twinflow.application.linear_draft import LinearDraft
-from twinflow.application.solver_port import SolverDescription
-from twinflow.erp.build import RushOrder
+from twinflow.application.solver_port import MAX_SCHEDULE_SECONDS, SolverDescription
+from twinflow.erp.build import RushOrder, VendorSwap
 from twinflow.erp.issues import ErpIssue
 from twinflow.erp.profile import PlanningProfile
 from twinflow.scheduling import Override
@@ -139,7 +139,7 @@ class SolveScheduleSnapshotInput(ToolInput):
     snapshot_id: Ident
     request_key: Ident
     backend: Ident = "baseline"  # any registered solver name (REQ-088)
-    time_limit: float = Field(default=10, gt=0, le=30, allow_inf_nan=False)
+    time_limit: float = Field(default=10, gt=0, le=MAX_SCHEDULE_SECONDS, allow_inf_nan=False)
 
 
 class ScheduleBaselineInput(ToolInput):
@@ -192,7 +192,7 @@ class ScheduleOperationsInput(ToolInput):
     request: dict[str, Any]
     request_key: Ident
     backend: Ident = "baseline"  # any registered solver name (REQ-088)
-    time_limit: float = Field(default=10, gt=0, le=30, allow_inf_nan=False)
+    time_limit: float = Field(default=10, gt=0, le=MAX_SCHEDULE_SECONDS, allow_inf_nan=False)
 
 
 class ProposeActionInput(ToolInput):
@@ -505,6 +505,8 @@ class BuildProblemOutput(ToolOutput):
     counts: dict[str, int]
     issues: tuple[ErpIssue, ...]
     issue_total: int
+    vendor_swaps: tuple[VendorSwap, ...] = Field(default=(), exclude_if=lambda value: not value)
+    vendor_swap_total: int = Field(default=0, exclude_if=lambda value: not value)
     validity: Literal["provisional"] = "provisional"
     evidence_kind: Literal["erp_build"] = "erp_build"
 

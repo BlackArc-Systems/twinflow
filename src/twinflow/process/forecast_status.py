@@ -7,11 +7,16 @@ from typing import Any, Literal
 
 RiskStatus = Literal["no_due_date", "not_done", "late", "at_risk", "on_time"]
 DEFAULT_LATE_CHANCE = 0.5
+DEFAULT_RISK_CHANCE = 0.2
 STATUS_VALUES = frozenset({"no_due_date", "not_done", "late", "at_risk", "on_time"})
 
 
 def classify_forecast(
-    due: float | None, chance: float | None, *, late_chance: float = DEFAULT_LATE_CHANCE
+    due: float | None,
+    chance: float | None,
+    *,
+    late_chance: float = DEFAULT_LATE_CHANCE,
+    risk_chance: float = DEFAULT_RISK_CHANCE,
 ) -> RiskStatus:
     if due is None:
         return "no_due_date"
@@ -19,7 +24,7 @@ def classify_forecast(
         return "not_done"
     if chance >= late_chance:
         return "late"
-    if chance >= 0.2:
+    if chance >= risk_chance:
         return "at_risk"
     return "on_time"
 

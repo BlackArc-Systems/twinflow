@@ -38,14 +38,17 @@ from __future__ import annotations
 
 import bisect
 import datetime as dt
+import itertools
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from twinflow.erp.issues import ErpIssue
 from twinflow.erp.profile import ErpPolicy
 from twinflow.erp.schema import ErpSnapshot, MaterialRequirement, ProductionOrder, PurchaseLine
+from twinflow.scheduling import MissingItem
 
 __all__ = ["MaterialPlan", "ReadyKey", "material_ready_times", "start_of_day_seconds"]
 
@@ -57,25 +60,39 @@ _COVER_TOLERANCE = 1e-9
 
 @dataclass(frozen=True)
 class MaterialPlan:
-    """Ready times per `(order_id, op_id | None)`, held order ids, and soft issues."""
+    """Ready times per `(order_id, op_id | None)`, held order ids, and soft issues.
+
+    `completed_by` names the purchase order that brings the last missing piece of a need; a need
+    that stock covers has none. `missing` lists the items of a need that are not in stock now.
+    """
 
     ready: dict[ReadyKey, float]
+    completed_by: dict[ReadyKey, str]
+    missing: dict[ReadyKey, tuple[MissingItem, ...]]
     held_orders: frozenset[str]
     issues: tuple[ErpIssue, ...]
 
 
+class _Supply(NamedTuple):
+    """Some quantity of an item. The purchase order is "" for stock."""
+
+    time: float
+    quantity: float
+    purchase_order: str
+
+
 @dataclass(frozen=True)
 class _Timeline:
-    """One item's supply as sorted times with the cumulative quantity available by each."""
+    """One item's supplies by time, with the cumulative quantity available by each."""
 
-    times: tuple[float, ...]
+    supplies: tuple[_Supply, ...]
     cumulative: tuple[float, ...]
 
-    def covered_at(self, demand: float) -> float | None:
-        """Earliest time cumulative supply reaches `demand`, or None if it never does."""
+    def covering(self, demand: float) -> _Supply | None:
+        """The earliest supply that brings the total to `demand`, or None if none does."""
         needed = demand - _COVER_TOLERANCE * max(1.0, demand)
         index = bisect.bisect_left(self.cumulative, needed)
-        return self.times[index] if index < len(self.times) else None
+        return self.supplies[index] if index < len(self.supplies) else None
 
 
 def start_of_day_seconds(day: dt.date, tz: ZoneInfo, as_of: dt.datetime) -> float:
@@ -93,6 +110,8 @@ def material_ready_times(
     orders = {order.id: (index, order) for index, order in enumerate(snapshot.production_orders)}
     demand: defaultdict[str, float] = defaultdict(float)
     ready: dict[ReadyKey, float] = {}
+    completed_by: dict[ReadyKey, str] = {}
+    missing: defaultdict[ReadyKey, list[MissingItem]] = defaultdict(list)
     held: set[str] = set()
     for order_id in jobs_order:
         if order_id not in orders:
@@ -104,25 +123,36 @@ def material_ready_times(
                 continue
             demand[requirement.item_id] += remaining
             timeline = timelines.get(requirement.item_id)
-            when = timeline.covered_at(demand[requirement.item_id]) if timeline else None
-            if when is not None:
+            supply = timeline.covering(demand[requirement.item_id]) if timeline else None
+            key = (order.id, requirement.op_id)
+            if supply is None or supply.time > 0:
+                when = None if supply is None else supply.time
+                missing[key].append(MissingItem(item=requirement.item_id, ready=when))
+            if supply is not None:
                 # An op (or release) needing several items waits for the last one covered.
-                key = (order.id, requirement.op_id)
-                ready[key] = max(when, ready.get(key, when))
+                if key not in ready or supply.time > ready[key]:
+                    ready[key] = supply.time
+                    completed_by[key] = supply.purchase_order
                 continue
             issues.append(_short_issue(order_index, material_index, requirement))
             if policy.shortage_policy == "hold":
                 held.add(order.id)
-    return MaterialPlan(ready=ready, held_orders=frozenset(held), issues=tuple(issues))
+    return MaterialPlan(
+        ready=ready,
+        completed_by={key: number for key, number in completed_by.items() if number},
+        missing={key: tuple(items) for key, items in missing.items()},
+        held_orders=frozenset(held),
+        issues=tuple(issues),
+    )
 
 
 def _supply_events(
     snapshot: ErpSnapshot, policy: ErpPolicy
-) -> tuple[defaultdict[str, list[tuple[float, float]]], list[ErpIssue]]:
-    """Collect `(time, qty)` supply per item and the purchase-line issues, in index order."""
-    events: defaultdict[str, list[tuple[float, float]]] = defaultdict(list)
+) -> tuple[defaultdict[str, list[_Supply]], list[ErpIssue]]:
+    """Collect the supply per item and the purchase-line issues, in index order."""
+    events: defaultdict[str, list[_Supply]] = defaultdict(list)
     for balance in snapshot.inventory:
-        events[balance.item_id].append((0.0, balance.qty_available))
+        events[balance.item_id].append(_Supply(0.0, balance.qty_available, ""))
     issues: list[ErpIssue] = []
     tz = ZoneInfo(snapshot.plant_timezone)
     today = snapshot.as_of.astimezone(tz).date()
@@ -139,20 +169,16 @@ def _supply_events(
             when = 0.0
         else:
             when = start_of_day_seconds(line.promised_date, tz, snapshot.as_of)
-        events[line.item_id].append((when, max(0.0, line.qty_ordered - line.qty_received)))
+        missing = max(0.0, line.qty_ordered - line.qty_received)
+        events[line.item_id].append(_Supply(when, missing, line.order_nbr))
     return events, issues
 
 
-def _timeline(events: list[tuple[float, float]]) -> _Timeline:
-    """Sort supply events (by time, then quantity, so input order never matters) and sum."""
-    times: list[float] = []
-    cumulative: list[float] = []
-    total = 0.0
-    for when, qty in sorted(events):
-        total += qty
-        times.append(when)
-        cumulative.append(total)
-    return _Timeline(times=tuple(times), cumulative=tuple(cumulative))
+def _timeline(events: list[_Supply]) -> _Timeline:
+    """Sort supplies (by time, quantity, then number, so input order never matters) and sum."""
+    supplies = tuple(sorted(events))
+    cumulative = tuple(itertools.accumulate(supply.quantity for supply in supplies))
+    return _Timeline(supplies=supplies, cumulative=cumulative)
 
 
 def _allocation_order(order: ProductionOrder) -> Iterator[tuple[int, MaterialRequirement]]:

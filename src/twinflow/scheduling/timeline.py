@@ -83,6 +83,7 @@ from twinflow.scheduling.calendar_math import (
     intersect,
     next_working,
 )
+from twinflow.scheduling.model import TIME_SLACK
 from twinflow.scheduling.setups import SetupTable
 
 ShiftCrossing: TypeAlias = Literal["forbid", "pause", "finish_unattended"]
@@ -92,6 +93,10 @@ RestartRule: TypeAlias = tuple[float, float]
 
 _SLACK = 1e-9
 """Float slack past a working run's end; far below the verifier's 1e-6."""
+PIN_SLACK = 0.99 * TIME_SLACK
+"""Seconds a start may pass a pin's latest start: a stored plan rounds its times, so the work
+before a pinned op can end a hair later. Kept under the verifier's own `TIME_SLACK`, so float
+error never turns an accepted start into a refused one."""
 _GAP_ROUNDING = 1e-12
 """Relative float error allowed when a gap length is compared with a run length."""
 
@@ -231,6 +236,11 @@ def _fit_between(
             return None
         return Slot(start=start, setup_end=setup_end, end=end, setup_seconds=phase)
     return None
+
+
+def first_slot(request: SlotRequest) -> Slot | None:
+    """The earliest slot on a machine with no other work and no setup; None when none is left."""
+    return _fit_between(request, 0.0, request.earliest_start, math.inf, _NO_WARMUP)
 
 
 class MachineTimeline:
@@ -719,6 +729,14 @@ def material_gate(release: float, links: Iterable[tuple[LagLink, Placed]]) -> Ga
     return Gate(ready, limit, tuple(lots))
 
 
+def kept_start_message(op_id: str) -> str:
+    """Why an operation that a lock or the frozen zone holds at its start has no slot."""
+    return (
+        f"{op_id}: its start is frozen or locked, and it cannot start then: the work before it, "
+        "its machine, its crew or its calendar is not ready"
+    )
+
+
 class SlotCheck:
     """``find_slot`` filter for one (operation, option): None accepts, else a retry start.
 
@@ -756,7 +774,7 @@ class SlotCheck:
         self.missed_max_lag = False
 
     def __call__(self, slot: Slot) -> float | None:
-        if self._latest is not None and slot.start > self._latest + _SLACK:
+        if self._latest is not None and slot.start > self._latest + PIN_SLACK:
             return math.inf
         material = slot.setup_end if self._detached else slot.start
         if material > self._gate.limit + _SLACK:

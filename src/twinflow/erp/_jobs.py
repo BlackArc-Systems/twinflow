@@ -9,8 +9,8 @@ Two passes, because material readiness (COMP-115) needs the job priority order f
    of the release date and the leading outside lead, never below 0), the hold flag and the
    route walk.
 2. `build_job` turns a head into a TF-002 `Job` with the material plan: op ready time =
-   max(own queue, material ready), release = max(floor, material ready for the order). A
-   release (or an op's material ready time) at or after the calendar end
+   max(own ready time on the route, material ready), release = max(floor, material ready for
+   the order). A release (or an op's material ready time) at or after the calendar end
    (`calendars.expansion_seconds`: the expansion cap, or the horizon with `hard_horizon`)
    holds the job (soft `release_after_horizon`), since no calendar has working time there
    (ruling A). A release past the planning window but inside the cap is planned normally.
@@ -43,21 +43,21 @@ from twinflow.erp._checks import (
 )
 from twinflow.erp._dates import order_due_day, order_promised_day
 from twinflow.erp._operations import (
-    RouteStep,
-    RouteWalk,
     ShopIndex,
     lot_fits_batch,
     make_operation,
     preferred_machines,
     processing_options,
-    walk_route,
+    swap_vendors,
 )
 from twinflow.erp._paused import OpKey, paused_option
+from twinflow.erp._routes import RouteStep, RouteWalk, seconds_under, walk_route
 from twinflow.erp.calendars import expansion_seconds
 from twinflow.erp.issues import ErpIssue
 from twinflow.erp.materials import MaterialPlan, start_of_day_seconds
 from twinflow.erp.profile import ErpPolicy
 from twinflow.erp.schema import ErpSnapshot, OrderOperation, ProductionOrder, SalesOrderLine
+from twinflow.scheduling import id_key
 from twinflow.scheduling.model import (
     Job,
     Operation,
@@ -80,7 +80,10 @@ class JobHead:
     walk: RouteWalk
     weight_class: WeightClass
     due: float | None
+    due_day: dt.date | None
     promised_ship: float | None
+    release_date: float
+    """Start of the release date, negative in the past; 0 without one."""
     release_floor: float
     held: bool
     issues: tuple[ErpIssue, ...]
@@ -108,7 +111,8 @@ class _Dates:
         return start_of_day_seconds(day, self.tz, self.as_of)
 
     def due_of(self, day: dt.date) -> float:
-        at_end = self.policy.due_at == "end_of_day"
+        # 9999-12-31 often stands for "no date yet", and there is no day after it.
+        at_end = self.policy.due_at == "end_of_day" and day < dt.date.max
         return self.start_of(day + _ONE_DAY if at_end else day)
 
 
@@ -123,14 +127,18 @@ def job_heads(snapshot: ErpSnapshot, policy: ErpPolicy) -> list[JobHead]:
     return sorted(heads, key=lambda head: head.order.id)
 
 
-def jobs_order(heads: list[JobHead]) -> list[str]:
-    """Material priority: due (None last), weight class descending, order id (D-122)."""
+def jobs_order(heads: list[JobHead], policy: ErpPolicy) -> list[str]:
+    """Material priority (D-122): due (None last) then weight class descending, or the other
+    way round with `material_order = "class"`; the order id, read as `id_order` says, is the
+    last tie-break."""
 
-    def key(head: JobHead) -> tuple[float, int, str]:
+    def priority(head: JobHead) -> tuple[float, float]:
         due = math.inf if head.due is None else head.due
-        return (due, -head.weight_class, head.order.id)
+        by_class = policy.material_order == "class"
+        return (-head.weight_class, due) if by_class else (due, -head.weight_class)
 
-    return [head.order.id for head in sorted(heads, key=key)]
+    by_id = sorted(heads, key=lambda head: id_key(head.order.id, policy.id_order))
+    return [head.order.id for head in sorted(by_id, key=priority)]
 
 
 def running_machines(
@@ -197,6 +205,7 @@ def build_job(
         id=order.id,
         weight_class=head.weight_class,
         release=release,
+        released_at=head.release_date if policy.keep_past_release else None,
         due=head.due,
         promised_ship=head.promised_ship,
         status="held" if late or head.held or order.id in plan.held_orders else "open",
@@ -240,7 +249,7 @@ def _is_open(order: ProductionOrder) -> bool:
 
 
 def _job_head(order: ProductionOrder, path: str, dates: _Dates) -> JobHead:
-    walk = walk_route(op for op in order.operations if op.status not in DONE_OPERATION_STATUSES)
+    walk = walk_route(swap_vendors(order.operations, dates.policy), dates.policy)
     line = _first_line(order, dates)
     due_day = order_due_day(order, dates.sales_lines)
     due = None if due_day is None else dates.due_of(due_day) - walk.due_lead
@@ -253,7 +262,9 @@ def _job_head(order: ProductionOrder, path: str, dates: _Dates) -> JobHead:
         walk=walk,
         weight_class=_weight_class(order, line, dates),
         due=due,
+        due_day=due_day,
         promised_ship=None if promised is None else dates.start_of(promised),
+        release_date=release_date_seconds,
         release_floor=max(0.0, release_date_seconds, walk.release_lead),
         held=order.status == "on_hold" or order.hold,
         issues=tuple(_head_issues(order, path, walk, due_day)),
@@ -309,8 +320,8 @@ def _order_operation(
     """
     key = (order.id, op.op_id)
     options = processing_options(op, shop)
-    status = _status(op, options, running.machines.get(key))
-    ready_time = max(step.queue, plan.ready.get(key, 0.0))
+    status = _status(op, options, running.machines.get(key), policy)
+    ready_time = max(step.ready, plan.ready.get(key, 0.0))
     paused = key in running.paused
     if paused:
         options, status, ready_time = paused_option(options, status), OperationStatus(), 0.0
@@ -328,11 +339,14 @@ def _order_operation(
 
 
 def _status(
-    op: OrderOperation, options: tuple[ProcessingOption, ...], machine_id: str | None
+    op: OrderOperation,
+    options: tuple[ProcessingOption, ...],
+    machine_id: str | None,
+    policy: ErpPolicy,
 ) -> OperationStatus:
     """Pending (default), or in progress on `machine_id` with the remaining run time."""
     if machine_id is None:
         return OperationStatus()
     units = {o.machine_id: o.unit_seconds for o in options}
-    remaining = op.qty_remaining * units[machine_id]
+    remaining = seconds_under(policy, op.qty_remaining * units[machine_id])
     return OperationStatus(state="in_progress", machine_id=machine_id, remaining_seconds=remaining)

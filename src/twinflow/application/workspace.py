@@ -28,7 +28,7 @@ from twinflow.application.schedule_problem import (
     build_request,
     record_fields,
 )
-from twinflow.application.solver_port import build_solver
+from twinflow.application.solver_port import MAX_SCHEDULE_SECONDS, build_solver
 from twinflow.scheduling import SolveResult, solve
 
 log = logging.getLogger(__name__)
@@ -992,8 +992,8 @@ class Workspace:
         and keeps no record (COMP-013, COMP-014, REQ-083). `backend` is any registered
         solver name; another name raises `UnsupportedSolver` (COMP-028, REQ-088).
         """
-        if not 0 < time_limit <= 30:
-            raise ValueError("Choose a time limit from 0 to 30 seconds")
+        if not 0 < time_limit <= MAX_SCHEDULE_SECONDS:
+            raise ValueError(f"Choose a time limit from 0 to {MAX_SCHEDULE_SECONDS} seconds")
         solver = build_solver(backend)
         schedule_snapshot = self.repository.get("schedule_snapshots", snapshot_id)
         scenario = self.repository.get("scenarios", schedule_snapshot["scenario_id"])

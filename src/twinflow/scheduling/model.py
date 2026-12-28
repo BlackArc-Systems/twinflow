@@ -26,6 +26,8 @@ MAX_ID_LENGTH = 200
 MAX_TEXT_LENGTH = 2_000
 WEIGHT_CLASSES = frozenset({1, 2, 4})
 SPLIT_SUM_TOLERANCE = 1e-9
+TIME_SLACK = 1e-6
+"""Seconds two times may differ and still count as the same: plans are stored rounded."""
 
 Id = Annotated[str, Field(min_length=1, max_length=MAX_ID_LENGTH)]
 Text = Annotated[str, Field(min_length=1, max_length=MAX_TEXT_LENGTH)]
@@ -159,7 +161,11 @@ class Operation(_Contract):
 
 
 class Job(_Contract):
-    """A customer order made of operations; its effective weight comes from its class."""
+    """A customer order made of operations; its effective weight comes from its class.
+
+    `release` is the earliest start. `released_at` is when the order was released, often before
+    `now`: only the `fifo` rule reads it (None: `fifo` reads `release`), and it moves no start.
+    """
 
     id: Id
     customer: Text | None = None
@@ -171,6 +177,8 @@ class Job(_Contract):
     status: Literal["open", "held", "done"] = "open"
     sales_order_refs: tuple[Id, ...] = ()
     operations: tuple[Operation, ...] = Field(max_length=MAX_OPERATIONS)
+    # Left out of a dump at its default, so digests stored before it existed still match.
+    released_at: float | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 # --- resources ------------------------------------------------------------------------------
@@ -324,13 +332,18 @@ class FamilyMatrixEntry(_Contract):
 
 
 class SetupFunction(_Contract):
-    """A closed set of typed setup terms, never an expression (D-064, REQ-084)."""
+    """A closed set of typed setup terms, never an expression (D-064, REQ-084).
+
+    `whole_seconds` rounds each setup up to a whole second (`setups.round_up_seconds`).
+    """
 
     id: Id
     terms: tuple[SetupTerm, ...]
     combine: Literal["sum", "max"] = "sum"
     family_matrix: tuple[FamilyMatrixEntry, ...] = ()
     default_seconds: NonNegFloat = 0.0
+    # Left out of a dump at its default, so digests stored before it existed still match.
+    whole_seconds: StrictBool = Field(default=False, exclude_if=lambda value: value is False)
 
 
 # --- overrides (D-066: compiled into the core model before any solver runs) ---------------
@@ -355,7 +368,7 @@ class LockOverride(_OverrideBase):
 
 
 class ExpediteOverride(_OverrideBase):
-    """Raise a job to weight class 4 and optionally pull its due date in (D-066)."""
+    """Raise a job to the profile's `expedite_class` and optionally pull its due in (D-066)."""
 
     kind: Literal["expedite"] = "expedite"
     hardness: Literal["hard"]
@@ -546,6 +559,7 @@ class SchedulingProfile(_Contract):
     `method_params` maps a solver name to its scalar settings (`SolveContext.params`, D-070).
     Portfolio fields (D-078..D-080): `default_portfolio` pipelines, `workers` processes,
     `menu_axes` of the Pareto menu, `load_weights` and the reschedule `churn_weight`.
+    `expedite_class` is the weight class an expedite override gives.
     """
 
     id: Id = "default"
@@ -566,6 +580,8 @@ class SchedulingProfile(_Contract):
     load_weights: LoadWeights | None = None
     churn_weight: NonNegFloat = 0.0
     workers: int = Field(default=1, ge=1, le=16)
+    # Left out of a dump at its default, so digests stored before it existed still match.
+    expedite_class: WeightClass = Field(default=4, exclude_if=lambda value: value == 4)
 
     @model_validator(mode="after")
     def _class_weights_cover_each_class(self) -> Self:
@@ -585,7 +601,12 @@ class SchedulingProfile(_Contract):
 
 
 class Problem(_Contract):
-    """The shop at `now`: jobs, machines, work centers, calendars, operator pools, setups."""
+    """The shop at `now`: jobs, machines, work centers, calendars, operator pools, setups.
+
+    `max_family_campaign` limits how many operations of one `setup_family` a machine runs in
+    a row: after that many, the next one is from another family when one could start there at
+    that decision point, otherwise the campaign goes on. None means no limit.
+    """
 
     id: Id
     now: float = 0.0
@@ -596,6 +617,10 @@ class Problem(_Contract):
     calendars: tuple[Calendar, ...] = Field(default=(), max_length=MAX_MACHINES)
     operator_pools: tuple[OperatorPool, ...] = Field(default=(), max_length=MAX_MACHINES)
     setup_functions: tuple[SetupFunction, ...] = Field(default=(), max_length=MAX_MACHINES)
+    # Left out of a dump at its default, so digests stored before it existed still match.
+    max_family_campaign: int | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _within_total_size_bounds(self) -> Self:
@@ -687,10 +712,22 @@ class Relaxation(_Contract):
     reason: Text
 
 
+class MovedForward(_Contract):
+    """A job `latest_finish` planned forward because its due date asked for too early a start.
+
+    `needed_start` is that start (negative: before `now` 0). None when the calendars do not
+    reach that far back.
+    """
+
+    job_id: Id
+    needed_start: float | None
+
+
 class Schedule(_Contract):
     """A solver's answer with its status, primary value and bound.
 
     `relaxations` lists the due dates a reactive repair postponed (empty otherwise).
+    `moved_forward` lists the jobs a backward plan could not place late enough.
     `budget_enforced` is true when the solver ran and stops at its time budget; a refusal
     before solving, a solver error or a solver that does not claim it leaves it false.
     """
@@ -705,6 +742,8 @@ class Schedule(_Contract):
     atcs_runs: tuple[AtcsRun, ...] = ()
     relaxations: tuple[Relaxation, ...] = ()
     budget_enforced: bool = False
+    # Left out of a dump at its default, so digests stored before it existed still match.
+    moved_forward: tuple[MovedForward, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class CompiledProblem(_Contract):
@@ -772,7 +811,8 @@ class PortfolioResult(_Contract):
     `effective_objective` is the objective the candidates were run and ranked with (load
     weights and churn applied). `load_ratio` is None without a horizon or when unbounded
     (then a `load_ratio_unbounded` issue says so). `recommended` is None when no candidate
-    verified.
+    verified. `drum_pipeline` names what placed the drum in `solve_with_drum`: the stages
+    joined by "->", or "pareto_search"; None (left out of a dump) without a drum step.
     """
 
     candidates: tuple[Candidate, ...]
@@ -783,6 +823,7 @@ class PortfolioResult(_Contract):
     atcs_runs: tuple[AtcsRun, ...] = ()
     issues: tuple[ScheduleIssue, ...] = ()
     elapsed_seconds: NonNegFloat
+    drum_pipeline: Text | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def request_json_schema() -> dict[str, Any]:

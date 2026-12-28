@@ -24,8 +24,8 @@ calendar intervals, batch capacity, restart rule, last setup state) and their ho
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 
 from twinflow.scheduling.model import (
     Interval,
@@ -108,16 +108,21 @@ class OpData:
     in_progress: InProgress | None
     remaining_shortest_run: float
     local_due: float | None
+    setup_family: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class JobData:
-    """A job with scheduled ops: effective weight, due and its op positions in route order."""
+    """A job with scheduled ops: effective weight, due and its op positions in route order.
+
+    `released_at` is the true release date when the job has one (read by `fifo` only).
+    """
 
     id: str
     weight: float
     due: float | None
     ops: tuple[int, ...]
+    released_at: float | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -163,6 +168,7 @@ class ProblemIndex:
     center_machines: Mapping[str, tuple[str, ...]]
     pools: Mapping[str, PoolData]
     setups: SetupTable
+    max_family_campaign: int | None = None
 
     @classmethod
     def build(cls, problem: Problem, phi: float = DEFAULT_PHI) -> ProblemIndex:
@@ -175,7 +181,7 @@ class ProblemIndex:
             first = len(ops_data)
             ops_data.extend(_job_ops(job, ops, job_pos, pos, phi))
             positions = tuple(range(first, len(ops_data)))
-            jobs.append(JobData(job.id, _weight(job), job.due, positions))
+            jobs.append(JobData(job.id, _weight(job), job.due, positions, job.released_at))
         calendars = {c.id: c.intervals for c in problem.calendars}
         machines = tuple(_machine_data(m, calendars) for m in problem.machines)
         return cls(
@@ -196,6 +202,35 @@ class ProblemIndex:
                 for pool in problem.operator_pools
             },
             setups=SetupTable.for_problem(problem),
+            max_family_campaign=problem.max_family_campaign,
+        )
+
+    def with_ops(self, ops: Sequence[OpData]) -> ProblemIndex:
+        """The same shop with only `ops`, in this order; links to any other op are dropped."""
+        pos = {op.id: p for p, op in enumerate(ops)}
+        relinked = [
+            replace(
+                op,
+                predecessors=tuple(
+                    replace(link, pred_pos=pos[link.pred_id])
+                    for link in op.predecessors
+                    if link.pred_id in pos
+                ),
+            )
+            for op in ops
+        ]
+        by_job: list[list[int]] = [[] for _ in self.jobs]
+        for p, op in enumerate(ops):
+            by_job[op.job_pos].append(p)
+        return replace(
+            self,
+            op_ids=tuple(pos),
+            pos=pos,
+            ops=tuple(relinked),
+            successors=_successors(relinked),
+            jobs=tuple(
+                replace(job, ops=tuple(own)) for job, own in zip(self.jobs, by_job, strict=True)
+            ),
         )
 
     def op(self, op_id: str) -> OpData:
@@ -339,6 +374,7 @@ def _op_data(
         ),
         remaining_shortest_run=remaining,
         local_due=None if job.due is None else job.due - phi * remaining,
+        setup_family=operation.setup_family,
     )
 
 

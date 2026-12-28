@@ -5,8 +5,8 @@ first, ties by op id) and registers as a `DispatchSolver` (family `dispatch`,
 deterministic, every `Feature`). Readings, for op o of job j on machine i at time t, with
 `R_after(o)` the job's later ops' shortest runs (`remaining_shortest_run`):
 
-- `fifo`: earliest material release max(job release, op ready_time), then earliest ready
-  time (material gate from predecessors);
+- `fifo`: earliest release (the job's `released_at`, else its material release max(job
+  release, op ready_time)), then earliest ready time (material gate from predecessors);
 - `edd`: earliest job due (no due last);
 - `wspt`: largest w_j / p_i(o);
 - `spt` / `lpt`: shortest / longest p_i(o);
@@ -54,7 +54,10 @@ class Fifo:
     def index(
         self, state: DispatchState, op_id: str, machine_id: str, t: float, last_op_id: str | None
     ) -> Priority:
-        return (-state.index.release(op_id), -state.ready_time(op_id))
+        index = state.index
+        released_at = index.jobs[index.op(op_id).job_pos].released_at
+        released = index.release(op_id) if released_at is None else released_at
+        return (-released, -state.ready_time(op_id))
 
 
 class Edd:

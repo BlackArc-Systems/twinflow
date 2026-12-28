@@ -32,6 +32,7 @@ DELETED_MODULES: frozenset[str] = frozenset(
         "twinflow.application.linear_schedule",
         "twinflow.policy_files",
         "twinflow.scheduling.cpsat",
+        "twinflow.schedule_service",
     }
 )
 
@@ -693,8 +694,9 @@ _USER_CODE_FREE_PACKAGES = (
     "engines",
     "state",
 )
-# `twinflow.state` is pure: stdlib, numpy and polars only (D-131, D-140).
-_STATE_ALLOWED_PREFIXES = ("numpy", "polars", "twinflow.state")
+# `twinflow.state` is pure: stdlib, numpy and polars only (D-131, D-140), plus the plain limit
+# records of `twinflow.alerts`, which itself imports the standard library alone.
+_STATE_ALLOWED_PREFIXES = ("numpy", "polars", "twinflow.state", "twinflow.alerts")
 # No pandas, networkx or pyarrow anywhere in the TF-006 packages (D-140).
 _TF006_BANNED_PREFIXES = ("pandas", "networkx", "pyarrow")
 
@@ -735,6 +737,14 @@ def test_state_imports_no_other_twinflow_package() -> None:
         if not _state_allows(name)
     ]
     assert offenders == [], offenders
+
+
+def test_the_limit_records_import_the_standard_library_alone() -> None:
+    """Layers that may import nothing above them share `twinflow.alerts`, so it stays pure."""
+    names = [name for _, name in _all_imports(SRC / "alerts.py")]
+    assert [n for n in names if n.split(".", 1)[0] not in sys.stdlib_module_names] == []
+    assert _state_allows("twinflow.alerts") and _flow_allows("twinflow.alerts")
+    assert not _state_allows("twinflow.alertsx") and not _flow_allows("twinflow.alertsx")
 
 
 def test_tf006_packages_use_no_pandas_networkx_or_pyarrow() -> None:
@@ -810,3 +820,101 @@ def test_process_domain_adapter_reaches_process_only_lazily() -> None:
         for name in _imported_names(node, ["twinflow", "domain", "process"])
     ]
     assert not [n for n in top if n.startswith("twinflow.process")], top
+
+
+# --- Flow policy layer: settings and orchestration only (docs/flow-policy.md) -------------------
+
+FLOW = SRC / "flow"
+_FLOW_ALLOWED_PREFIXES = (
+    "pydantic",
+    "pydantic_core",
+    "twinflow.flow",
+    "twinflow.erp",
+    "twinflow.alerts",  # the plain limit records of the reports
+    "twinflow.application.portfolio_port",  # the one adapter to the portfolio and the K table
+)
+_CLOCK_MODULES = ("time", "sched")
+_CLOCK_CALLS = frozenset({"now", "utcnow", "today"})
+
+
+def _is_scheduling_facade(name: str) -> bool:
+    """The facade itself or a name it exports, never one of its submodules."""
+    parts = name.split(".")
+    if parts[:2] != ["twinflow", "scheduling"] or len(parts) > 3:
+        return False
+    return len(parts) == 2 or not (
+        (SCHEDULING / parts[2]).is_dir() or (SCHEDULING / f"{parts[2]}.py").is_file()
+    )
+
+
+def _flow_allows(name: str) -> bool:
+    if name.split(".", 1)[0] in sys.stdlib_module_names:
+        return True
+    if name in ("twinflow", "twinflow.__version__"):
+        return True
+    return _is_scheduling_facade(name) or _under(name, _FLOW_ALLOWED_PREFIXES)
+
+
+def _clock_reads(path: pathlib.Path) -> list[str]:
+    """Imports of a clock module and calls such as `datetime.now()`."""
+    calls = [
+        f"{path.name}:{node.lineno} -> {node.func.attr}()"
+        for node in ast.walk(ast.parse(path.read_text(), filename=str(path)))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _CLOCK_CALLS
+    ]
+    imports = [
+        f"{path.name}:{line} -> {name}"
+        for line, name in _all_imports(path)
+        if _under(name, _CLOCK_MODULES)
+    ]
+    return calls + imports
+
+
+def test_flow_imports_only_what_its_rule_names() -> None:
+    files = _existing_py(FLOW)
+    offenders = [
+        f"{p.relative_to(ROOT)}:{line} -> {name}"
+        for p in files
+        for line, name in _all_imports(p)
+        if not _flow_allows(name)
+    ]
+    assert files, "flow/ has no modules"
+    assert offenders == [], offenders
+
+
+def test_flow_import_rule_rejects_engine_internals_and_math_libraries() -> None:
+    for name in (
+        "twinflow.scheduling.kernel",
+        "twinflow.scheduling.algorithms.atcs",
+        "twinflow.scheduling.model",
+        "twinflow.scheduling.learning.ktable",
+        "twinflow.application.planning",
+        "twinflow.execution.policy",
+        "numpy",
+        "ortools",
+    ):
+        assert not _flow_allows(name), name
+    assert _flow_allows("twinflow.scheduling.Problem")
+    assert _flow_allows("twinflow.erp.profile")
+
+
+def test_the_engine_never_imports_flow() -> None:
+    offenders = [
+        f"{p.relative_to(ROOT)}:{line} -> {name}"
+        for p in _existing_py(SCHEDULING, ERP)
+        for line, name in _all_imports(p)
+        if _under(name, ("twinflow.flow",))
+    ]
+    assert offenders == [], offenders
+
+
+def test_flow_never_reads_a_clock() -> None:
+    assert [found for p in _existing_py(FLOW) for found in _clock_reads(p)] == []
+
+
+def test_clock_scanner_sees_each_way_to_read_a_clock(tmp_path: pathlib.Path) -> None:
+    probe = tmp_path / "probe.py"
+    probe.write_text("import time\nfrom datetime import datetime\ndatetime.now()\n")
+    assert _clock_reads(probe) == ["probe.py:3 -> now()", "probe.py:1 -> time"]

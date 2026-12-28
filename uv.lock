@@ -2889,7 +2889,7 @@ requires-dist = [
     { name = "pip-audit", marker = "extra == 'dev'", specifier = ">=2.7" },
     { name = "plotly", specifier = ">=5" },
     { name = "polars", specifier = ">=1" },
-    { name = "pydantic", specifier = ">=2.7,<3" },
+    { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "python-multipart", marker = "extra == 'api'", specifier = ">=0.0.22" },
     { name = "python-multipart", marker = "extra == 'dev'", specifier = ">=0.0.22" },

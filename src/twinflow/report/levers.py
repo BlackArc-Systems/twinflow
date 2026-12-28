@@ -11,6 +11,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from twinflow.alerts import DEFAULT_REPORT_ALERTS
+
 _PATH = re.compile(r"^(?P<section>[a-z_]+)\[(?P<name>[^\]]+)\]\.(?P<field>.+)$")
 _POOL = re.compile(r"^labor\.pools\[(?P<name>[^\]]+)\]\.(?P<field>.+)$")
 _ORDINALS = {
@@ -30,9 +32,6 @@ _DISPATCH = {
     "spt": "shortest job first",
     "critical_ratio": "by how close each job is to late",
 }
-SMALL_GAIN = 0.02
-"""Two changes on the same lever whose on-time shares differ by less than this: the smaller
-change ranks first and the bigger one says it is not worth it."""
 
 
 def plain(name: str) -> str:
@@ -116,6 +115,7 @@ def lever_rows(
     centre_labels: Mapping[str, str] | None = None,
     today_on_time: float | None = None,
     today_late: float | None = None,
+    small_gain: float = DEFAULT_REPORT_ALERTS.small_gain,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Tested levers best first, and the "today" figures they are measured against.
 
@@ -157,7 +157,7 @@ def lever_rows(
             }
         )
     rows.sort(key=lambda r: (-r["on_time"], r["_size"]))
-    _prefer_small_changes(rows)
+    _prefer_small_changes(rows, small_gain)
     for row in rows:
         del row["_size"], row["_paths"]
     today = {
@@ -167,7 +167,7 @@ def lever_rows(
     return rows, today
 
 
-def _prefer_small_changes(rows: list[dict[str, Any]]) -> None:
+def _prefer_small_changes(rows: list[dict[str, Any]], small_gain: float) -> None:
     """Move a smaller change ahead of a bigger one on the same lever when the bigger one
     gains almost nothing more, and say so on the bigger one."""
     changed = True
@@ -178,7 +178,7 @@ def _prefer_small_changes(rows: list[dict[str, Any]]) -> None:
             if (
                 big["_paths"] == small["_paths"]
                 and small["_size"] < big["_size"]
-                and big["on_time"] - small["on_time"] < SMALL_GAIN
+                and big["on_time"] - small["on_time"] < small_gain
                 and (small["gain_points"] or 0) > 0
             ):
                 rows[i], rows[i + 1] = small, big

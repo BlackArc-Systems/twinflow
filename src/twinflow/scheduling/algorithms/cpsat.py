@@ -137,6 +137,7 @@ from twinflow.scheduling.objectives import (
     evaluate,
     level_tolerance,
     primary_kind,
+    start_moved,
 )
 from twinflow.scheduling.registry import SolverSpec, is_registered
 from twinflow.scheduling.registry import get as get_solver
@@ -1191,34 +1192,46 @@ class _Terms:
         previous_plan = self.context.previous_plan
         if previous_plan is None:
             return _Linear()
-        tolerance = _ticks(self.context.churn_tolerance)
         terms: list[tuple[int, Any, int]] = []
         constant = 0.0
         for previous in previous_plan.assignments:
             placed = self.builder.placed.get(previous.operation_id)
             if placed is None:
                 continue
-            start = self.builder.at(previous.start)
+            window = self._unmoved(previous.start)
             if placed.op.status.state == "in_progress":
-                moved = abs(start) > tolerance
+                moved = not window[0] <= 0 <= window[1]
                 constant += float(moved or placed.choices[0].machine_id != previous.machine_id)
                 continue
-            changed = self._changed(placed, previous.machine_id, start, tolerance)
+            changed = self._changed(placed, previous.machine_id, window)
             if isinstance(changed, int):
                 constant += changed
             else:
                 terms.append((1, changed, 1))
         return _Linear(tuple(terms), 1, constant)
 
-    def _changed(self, placed: _Placed, machine_id: str, start: int, tolerance: int) -> Any:
+    def _unmoved(self, previous_start: float) -> tuple[int, int]:
+        """First and last model tick of a start that `start_moved` does not count.
+
+        The evaluator forgives a rounding error of one tick past the tolerance, but float
+        noise can put exactly one tick on either side of that, so it is asked for each end.
+        """
+        tolerance = self.context.churn_tolerance
+        first = _ticks(previous_start) - _ticks(tolerance)
+        last = _ticks(previous_start) + _ticks(tolerance)
+        first -= not start_moved(_seconds(first - 1), previous_start, tolerance)
+        last += not start_moved(_seconds(last + 1), previous_start, tolerance)
+        return first - self.builder.origin, last - self.builder.origin
+
+    def _changed(self, placed: _Placed, machine_id: str, window: tuple[int, int]) -> Any:
         presence = next((c.presence for c in placed.choices if c.machine_id == machine_id), None)
         if presence is None:
             return 1
         changed = self.model.NewBoolVar(f"changed_{placed.op.id}")
         kept = changed.Not()
         self.model.AddImplication(kept, presence)
-        self.model.Add(placed.start >= start - tolerance).OnlyEnforceIf(kept)
-        self.model.Add(placed.start <= start + tolerance).OnlyEnforceIf(kept)
+        self.model.Add(placed.start >= window[0]).OnlyEnforceIf(kept)
+        self.model.Add(placed.start <= window[1]).OnlyEnforceIf(kept)
         return changed
 
 

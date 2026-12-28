@@ -15,6 +15,7 @@ _RUN_ENTRY_POINTS = frozenset(
         "live_meta",
         "live_run",
         "project_run_fn",
+        "forecast_limits",
     }
 )
 

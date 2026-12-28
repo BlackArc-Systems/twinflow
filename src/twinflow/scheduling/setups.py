@@ -13,6 +13,8 @@ machine's function is its own ``setup_function_id``, else its work center's, els
    and the entry exists. Equal families get no implicit 0; add the diagonal entry.
 3. ``default_seconds``.
 
+With ``whole_seconds`` the function's result is then rounded up to a whole second.
+
 A function with no terms is decided by steps 2 and 3 only (a pure family matrix).
 ``SetupTable`` memoizes values by ids for solvers and local search (Pinedo p.458-461);
 ``cache_info()`` reports its hits, misses (computations) and size (T-146, REQ-111).
@@ -20,10 +22,12 @@ A function with no terms is decided by steps 2 and 3 only (a pure family matrix)
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import NamedTuple
 
 from twinflow.scheduling.model import (
+    TIME_SLACK,
     AbsDiffTerm,
     MachineState,
     MismatchTerm,
@@ -88,6 +92,17 @@ def setup_seconds(function: SetupFunction | None, prev: SetupSide, nxt: Operatio
     """
     if function is None:
         return 0.0
+    seconds = _resolved_seconds(function, prev, nxt)
+    return round_up_seconds(seconds) if function.whole_seconds else seconds
+
+
+def round_up_seconds(seconds: float) -> float:
+    """`seconds` rounded up to a whole second. Float dust does not count: 7.000000000000001 is 7."""
+    return float(math.ceil(seconds - TIME_SLACK))
+
+
+def _resolved_seconds(function: SetupFunction, prev: SetupSide, nxt: Operation) -> float:
+    """The function's seconds in the D-064 resolution order, not rounded."""
     by_parameters = _parameter_seconds(function, prev, nxt)
     if by_parameters is not None:
         return by_parameters

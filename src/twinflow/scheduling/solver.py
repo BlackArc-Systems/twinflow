@@ -34,7 +34,13 @@ from twinflow.scheduling.model import (
 )
 from twinflow.scheduling.objectives import evaluate
 from twinflow.scheduling.overrides import apply_overrides
-from twinflow.scheduling.seam import Feature, SolveContext, Solver, enforces_budget
+from twinflow.scheduling.seam import (
+    Feature,
+    SolveContext,
+    Solver,
+    enforces_budget,
+    honors_family_campaign,
+)
 from twinflow.scheduling.validator import validate
 from twinflow.scheduling.verifier import verify
 
@@ -137,15 +143,40 @@ def preflight_issues(prepared: Prepared, solver: Solver) -> tuple[ScheduleIssue,
     """The same structural and capability refusals used at dispatch."""
     if prepared.issues:
         return prepared.issues
-    return tuple(
+    issues = [
         _unsupported(solver, feature) for feature in sorted(prepared.features - solver.capabilities)
-    )
+    ]
+    compiled = prepared.compiled
+    if (
+        compiled is not None
+        and compiled.problem.max_family_campaign is not None
+        and not honors_family_campaign(solver)
+    ):
+        issues.append(_campaign_ignored(solver.name))
+    return tuple(issues)
 
 
 def check_schedule(prepared: Prepared, schedule: Schedule) -> SolveResult:
     """Verify and evaluate a schedule built outside a solver (Pareto search points).
 
+    A schedule cannot show whether a longer campaign was allowed (`max_family_campaign`
+    depends on what could start at each decision), and nothing says what built this one, so
+    with that limit set it is refused like a solver that does not honor it.
+
     Raises ValueError for a refused request: it has no compiled problem to check against.
+    """
+    if prepared.compiled is None or prepared.issues:
+        raise ValueError("a refused request has no compiled problem to check a schedule on")
+    if prepared.compiled.problem.max_family_campaign is not None:
+        issue = _campaign_ignored(schedule.solver)
+        return _result(schedule, prepared.compiled, prepared.features, issues=(issue,))
+    return check_solved(prepared, schedule)
+
+
+def check_solved(prepared: Prepared, schedule: Schedule) -> SolveResult:
+    """Verify and evaluate a schedule a solver built for the same features (`drum.py`).
+
+    Raises ValueError for a refused request, like `check_schedule`.
     """
     if prepared.compiled is None or prepared.issues:
         raise ValueError("a refused request has no compiled problem to check a schedule on")
@@ -199,6 +230,11 @@ def _run(
 
 def _unsupported(solver: Solver, feature: Feature) -> ScheduleIssue:
     message = f"solver {solver.name} does not support feature {feature.value}"
+    return ScheduleIssue(code="unsupported_feature", path=PROBLEM_PATH, message=message)
+
+
+def _campaign_ignored(name: str) -> ScheduleIssue:
+    message = f"solver {name} does not honor max_family_campaign"
     return ScheduleIssue(code="unsupported_feature", path=PROBLEM_PATH, message=message)
 
 

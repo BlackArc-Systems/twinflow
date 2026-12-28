@@ -28,11 +28,11 @@ from functools import cache
 from types import ModuleType
 from typing import TYPE_CHECKING
 
-from twinflow.scheduling import algorithms
+from twinflow.scheduling import algorithms, seam
 from twinflow.scheduling.baseline import CAPABILITIES as BASELINE_CAPABILITIES
 from twinflow.scheduling.baseline import NAME as BASELINE_NAME
 from twinflow.scheduling.baseline import BaselineSolver
-from twinflow.scheduling.seam import Feature, Solver
+from twinflow.scheduling.seam import Feature, OptionalDependencyError, Solver
 
 if TYPE_CHECKING:
     from twinflow.scheduling.kernel.dispatch import PriorityRule
@@ -183,6 +183,37 @@ def get(name: str, **params: object) -> Solver:
         registered = ", ".join(sorted(_entries()))
         raise UnknownSolverError(f"unknown solver {name!r}; registered: {registered}")
     return entry[0].factory(**params)
+
+
+def honors_family_campaign(name: str) -> bool:
+    """Whether the solver `name` keeps `Problem.max_family_campaign`; `solve()` refuses others.
+
+    False too when its optional dependency is absent. `UnknownSolverError` for an unknown name.
+    """
+    return _declares(name, seam.honors_family_campaign)
+
+
+def accepts_tie_break(name: str) -> bool:
+    """Whether the solver `name` reads the `tie_break` method param.
+
+    False too when its optional dependency is absent. `UnknownSolverError` for an unknown name.
+    """
+    return _declares(name, seam.accepts_tie_break)
+
+
+def accepts_id_order(name: str) -> bool:
+    """Whether the solver `name` reads the `id_order` method param.
+
+    False too when its optional dependency is absent. `UnknownSolverError` for an unknown name.
+    """
+    return _declares(name, seam.accepts_id_order)
+
+
+def _declares(name: str, flag: Callable[[Solver], bool]) -> bool:
+    try:
+        return flag(get(name))
+    except OptionalDependencyError:
+        return False
 
 
 def rule(name: str, **params: object) -> PriorityRule:

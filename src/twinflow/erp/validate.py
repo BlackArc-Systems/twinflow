@@ -30,18 +30,22 @@ from twinflow.erp._checks import (
     OPEN_ORDER_STATUSES,
     Index,
     LineKey,
+    best_preference,
     build_index,
     is_open,
     issue,
     line_key,
+    machine_in_use,
+    no_active_option,
     order_operations,
     reference_issues,
 )
 from twinflow.erp._dates import order_due_day, order_promised_day
+from twinflow.erp._routes import route_issues
 from twinflow.erp.calendars import expand, horizon_end
 from twinflow.erp.digest import snapshot_digest
 from twinflow.erp.issues import ErpIssue
-from twinflow.erp.profile import PlanningProfile
+from twinflow.erp.profile import ErpPolicy, PlanningProfile
 from twinflow.erp.schema import (
     ErpSnapshot,
     Lineage,
@@ -88,7 +92,9 @@ def validate_snapshot(snapshot: ErpSnapshot, profile: PlanningProfile) -> Valida
         *_duplicate_key_issues(snapshot),
         *reference_issues(snapshot, index),
         *_order_issues(snapshot, index, today),
-        *_operation_issues(snapshot, index),
+        *_route_issues(snapshot),
+        *_release_issues(snapshot, profile.erp),
+        *_operation_issues(snapshot, index, profile.erp.use_alternates),
         *_batch_issues(snapshot),
         *_priority_class_issues(snapshot, profile),
         *_purchase_issues(snapshot, today),
@@ -188,15 +194,35 @@ def _due_issues(
         yield issue("past_due_no_promise", path, order.lineage)
 
 
+def _route_issues(snapshot: ErpSnapshot) -> Iterator[ErpIssue]:
+    """The steps of each open order and each standard routing follow each other, not in a ring."""
+    for i, order in enumerate(snapshot.production_orders):
+        if order.status in OPEN_ORDER_STATUSES:
+            yield from route_issues(order.operations, f"$.production_orders[{i}]", order.lineage)
+    for k, routing in enumerate(snapshot.routings):
+        yield from route_issues(routing.operations, f"$.routings[{k}]", routing.lineage)
+
+
+def _release_issues(snapshot: ErpSnapshot, policy: ErpPolicy) -> Iterator[ErpIssue]:
+    """With `keep_past_release` every order with work left needs a release date."""
+    if not policy.keep_past_release:
+        return
+    for i, order in enumerate(snapshot.production_orders):
+        if order.release_date is None and any(is_open(order, op) for op in order.operations):
+            yield issue("no_release_date", f"$.production_orders[{i}]", order.lineage)
+
+
 # --- operations: quantities, options, batches --------------------------------------------------
 
 
-def _operation_issues(snapshot: ErpSnapshot, index: Index) -> Iterator[ErpIssue]:
+def _operation_issues(
+    snapshot: ErpSnapshot, index: Index, use_alternates: bool
+) -> Iterator[ErpIssue]:
     """Quantities of every order operation; options of open in-plant operations only."""
     for path, order, op in order_operations(snapshot):
         yield from _quantity_issues(order, op, path)
         if op.outside is None and is_open(order, op):
-            yield from _option_issues(op, path, index)
+            yield from _option_issues(op, path, index, use_alternates)
 
 
 def _quantity_issues(order: ProductionOrder, op: OrderOperation, path: str) -> Iterator[ErpIssue]:
@@ -208,26 +234,47 @@ def _quantity_issues(order: ProductionOrder, op: OrderOperation, path: str) -> I
         yield issue("qty_inconsistent", path, op.lineage)
 
 
-def _option_issues(op: OrderOperation, path: str, index: Index) -> Iterator[ErpIssue]:
+def _option_issues(
+    op: OrderOperation, path: str, index: Index, use_alternates: bool
+) -> Iterator[ErpIssue]:
     """No machine at all, only inactive machines, or some named machines inactive.
 
     A center-level option resolves to every machine of its center; only an option naming an
     inactive machine makes `inactive_machine_option`. Unknown machines resolve to nothing
-    (they are reported by the reference checks).
+    (they are reported by the reference checks). With alternates off only the preferred
+    options count, plus the machine an in-process op already runs on.
     """
-    named = [index.machines[o.machine_id] for o in op.options if o.machine_id in index.machines]
+    options = op.options
+    if not use_alternates and not _runs_on_an_option(op, index):
+        best = best_preference(op)
+        options = tuple(option for option in options if option.preference == best)
+    named = [index.machines[o.machine_id] for o in options if o.machine_id in index.machines]
     centered = [
         machine
-        for o in op.options
+        for o in options
         if o.machine_id is None
         for machine in index.machines_by_center.get(o.work_center_id, ())
     ]
     if not named and not centered:
         yield issue("no_option", path, op.lineage)
     elif not any(machine.active for machine in (*named, *centered)):
-        yield issue("no_active_option", path, op.lineage)
+        yield no_active_option(path, op.lineage, use_alternates)
     elif not all(machine.active for machine in named):
         yield issue("inactive_machine_option", path, op.lineage)
+
+
+def _runs_on_an_option(op: OrderOperation, index: Index) -> bool:
+    """True when the op is in process on an active machine that one of its options covers."""
+    machine = index.machines.get(machine_in_use(op) or "")
+    return (
+        machine is not None
+        and machine.active
+        and any(
+            option.machine_id == machine.id
+            or (option.machine_id is None and option.work_center_id == machine.work_center_id)
+            for option in op.options
+        )
+    )
 
 
 def _batch_issues(snapshot: ErpSnapshot) -> Iterator[ErpIssue]:

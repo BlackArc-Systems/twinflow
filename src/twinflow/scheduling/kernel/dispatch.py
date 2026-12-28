@@ -49,6 +49,11 @@ A rule implements `PriorityRule`: `index(state, op_id, machine_id, t, last_op_id
 float or a tuple of floats (compared lexicographically; higher first), with an optional
 `prepare(index)` the engine calls once at construction.
 
+**Tie break** (`tie_break`): equal rule indexes go by op id (`op_id`, the default), earliest
+job due (`due`, no due last), earliest material release (`release`) or largest job weight
+(`weight`); op id settles what remains, read as text or with its digits as numbers
+(`id_order`, see `scheduling.kernel.id_order`).
+
 **Followers** (ATCS macro jobs, Pinedo p.93, p.448): a rule may also define
 `followers(state, op_id, machine_id) -> Sequence[str]`. When machine i decides next, the
 engine first asks for the followers of i's last placed op and places the first one that is
@@ -56,6 +61,13 @@ ready, eligible on i and has est no later than i's free time (its gate is met wh
 last op finishes), ahead of the conflict set; followers that do not qualify stay in the
 pool. A placed follower is i's new last op, so a chain continues decision by decision.
 Followers are ordinary placements, so the sequences still decode to the engine's schedule.
+
+**Campaign limit** (`Problem.max_family_campaign` = N): when the last N ops placed on the
+deciding machine share one setup family, the conflict set keeps only its ops of another
+family (or of none) that can start there no later than the campaign could go on, so a break
+never idles the machine. With no such op the set is unchanged and the campaign goes on. An op
+without a family never counts and ends the run; an in-progress op counts. Work finished
+before `now` is not known to the engine and does not count. `gt_branch` applies the same rule.
 
 Per decision the engine touches only the deciding machine's candidates: ready ops are kept
 per machine incrementally, `t_i` and the completion bound are cached per machine and
@@ -77,15 +89,18 @@ from twinflow.scheduling.kernel.decode import (
     machine_timeline,
     unplaceable_issue,
 )
+from twinflow.scheduling.kernel.id_order import IdKey, IdOrder, id_key, id_order_param
 from twinflow.scheduling.kernel.index import OpData, OpOption, ProblemIndex
 from twinflow.scheduling.kernel.score import fast_values
 from twinflow.scheduling.model import ObjectiveSpec, Problem, Schedule, ScheduleIssue
 from twinflow.scheduling.objectives import primary_kind
-from twinflow.scheduling.seam import Feature, SolveContext
+from twinflow.scheduling.seam import Feature, ParamValue, SolveContext
 from twinflow.scheduling.timeline import (
+    PIN_SLACK,
     Gate,
     MachineTimeline,
     Placed,
+    PoolNeed,
     PoolTimeline,
     Slot,
     SlotCheck,
@@ -97,6 +112,8 @@ from twinflow.scheduling.timeline import (
 )
 
 Mode = Literal["nondelay", "active"]
+TieBreak = Literal["op_id", "due", "release", "weight"]
+TIE_BREAKS: tuple[TieBreak, ...] = ("op_id", "due", "release", "weight")
 Priority = float | tuple[float, ...]
 """A rule's index: higher goes first; tuples compare level by level."""
 
@@ -168,7 +185,7 @@ class _Static:
         return self.calendars[key]
 
 
-def _ranks(ids: Sequence[str]) -> tuple[int, ...]:
+def _ranks(ids: Sequence[str] | Sequence[IdKey]) -> tuple[int, ...]:
     """Per position, the rank of its id in sorted order."""
     order = sorted(range(len(ids)), key=lambda p: ids[p])
     ranks = [0] * len(ids)
@@ -404,7 +421,7 @@ class DispatchState:
         end = self.trial_end(p, m)
         if end is None:  # no slot at all: placing it reports the issue
             return True
-        return all(end <= latest + _EPS for _, latest in pending)
+        return all(end <= latest + PIN_SLACK for _, latest in pending)
 
     def candidates(self, m: int) -> Mapping[int, float]:
         """Ready ops eligible on machine `m` with their est on it."""
@@ -480,6 +497,38 @@ class DispatchState:
         _, found = self._find_slot(p, m, gap_insertion)
         return None if isinstance(found, ScheduleIssue) else found.end
 
+    def _trial_start(self, p: int, m: int) -> float:
+        """The start `place(p, m)` would give, without placing; inf when no slot exists."""
+        _, found = self._find_slot(p, m, gap_insertion=False)
+        return _INF if isinstance(found, ScheduleIssue) else found.start
+
+    def within_campaign_limit(self, m: int, conflict: list[int]) -> list[int]:
+        """`conflict`, or only its ops that end a full campaign on `m` (module docstring)."""
+        family = self._full_campaign(m)
+        if family is None:
+            return conflict
+        ops = self.static.index.ops
+        same = [p for p in conflict if ops[p].setup_family == family]
+        others = [p for p in conflict if ops[p].setup_family != family]
+        if not same or not others:
+            return conflict
+        goes_on = min(self._trial_start(p, m) for p in same)
+        breaks = [p for p in others if self._trial_start(p, m) <= goes_on + _EPS]
+        return breaks or conflict
+
+    def campaign_is_full(self, m: int) -> bool:
+        """Whether the last N ops on `m` share one setup family, N the campaign limit."""
+        return self._full_campaign(m) is not None
+
+    def _full_campaign(self, m: int) -> str | None:
+        """The family of the last N ops on `m` when all N share it, N the campaign limit."""
+        index = self.static.index
+        limit = index.max_family_campaign
+        if limit is None or len(self._sequences[m]) < limit:
+            return None
+        families = {index.ops[p].setup_family for p in self._sequences[m][-limit:]}
+        return families.pop() if len(families) == 1 else None
+
     def _find_slot(
         self, p: int, m: int, gap_insertion: bool
     ) -> tuple[SlotRequest, Slot | ScheduleIssue]:
@@ -513,7 +562,8 @@ class DispatchState:
         )
         slot = self._timelines[m].find_slot(request, check)
         if slot is None:
-            return request, unplaceable_issue(op.id, check.missed_max_lag)
+            kept = op.pin is not None and op.pin.latest_start is not None
+            return request, unplaceable_issue(op.id, check.missed_max_lag, kept_start=kept)
         return request, slot
 
     def plan(self) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
@@ -534,6 +584,16 @@ class DispatchState:
         """The placed op's end; None while it is unplaced."""
         placed = self._placed[self.static.index.pos[op_id]]
         return None if placed is None else placed.end
+
+    def hold_crew(self, needs: Sequence[PoolNeed], start: float, end: float) -> None:
+        """Take operators for work on `[start, end)` that this state does not place itself."""
+        slot = Slot(start=start, setup_end=start, end=end, setup_seconds=0.0)
+        hold_operators(slot, needs, self._pools)
+
+    def placement(self, p: int) -> tuple[int, Placed] | None:
+        """(machine position, times) of the op at position `p`; None while it is unplaced."""
+        placed = self._placed[p]
+        return None if placed is None else (self._choice[p], placed)
 
     def _choice_by_id(self) -> dict[str, str]:
         index = self.static.index
@@ -647,7 +707,7 @@ def _conflict_set(state: DispatchState) -> tuple[int, float, list[int]] | None:
         for p in state.candidates(m)
         if p == argmin or (state.estimated_start(p, m) < t_star and state.admits(p, m))
     ]
-    return m, t_star, conflict
+    return m, t_star, state.within_campaign_limit(m, conflict)
 
 
 def gt_branch(state: DispatchState) -> tuple[tuple[str, str], ...]:
@@ -667,10 +727,40 @@ def gt_branch(state: DispatchState) -> tuple[tuple[str, str], ...]:
 Followers = Callable[[DispatchState, str, str], Sequence[str]]
 
 
+def tie_break_param(params: Mapping[str, ParamValue]) -> TieBreak:
+    """The `tie_break` method param (default `op_id`); ValueError for an unknown value."""
+    value = params.get("tie_break", "op_id")
+    for known in TIE_BREAKS:
+        if value == known:
+            return known
+    raise ValueError(f"tie_break must be one of {', '.join(TIE_BREAKS)}")
+
+
+def _tie_rank(static: _Static, tie_break: TieBreak, id_order: IdOrder) -> tuple[int, ...]:
+    """Per op position, its rank among equal priorities (module docstring)."""
+    index = static.index
+    id_rank = _ranks([id_key(op_id, id_order) for op_id in index.op_ids])
+
+    def key(p: int) -> tuple[float, int]:
+        job = index.jobs[index.ops[p].job_pos]
+        values: Mapping[TieBreak, float] = {
+            "op_id": 0.0,
+            "due": _INF if job.due is None else job.due,
+            "release": index.ops[p].release,
+            "weight": -job.weight,
+        }
+        return values[tie_break], id_rank[p]
+
+    ranks = [0] * len(index.ops)
+    for rank, p in enumerate(sorted(range(len(index.ops)), key=key)):
+        ranks[p] = rank
+    return tuple(ranks)
+
+
 class DispatchEngine:
     """List scheduling with a priority rule and the machine policy (module docstring)."""
 
-    __slots__ = ("_followers", "_mode", "_policy", "_rule", "_static")
+    __slots__ = ("_followers", "_mode", "_policy", "_rule", "_static", "_tie_rank")
 
     def __init__(
         self,
@@ -679,10 +769,13 @@ class DispatchEngine:
         *,
         mode: Mode = "nondelay",
         policy: MachinePolicy | None = None,
+        tie_break: TieBreak = "op_id",
+        id_order: IdOrder = "text",
     ) -> None:
         if mode not in ("nondelay", "active"):
             raise ValueError(f"unknown dispatch mode {mode!r}")
         self._static = _Static.build(index)
+        self._tie_rank = _tie_rank(self._static, tie_break, id_order)
         self._rule = rule
         self._mode = mode
         self._policy: MachinePolicy = policy or PreferredUnlessLate()
@@ -702,6 +795,19 @@ class DispatchEngine:
         self, state: DispatchState, deadline: float | None = None
     ) -> Dispatched | ScheduleIssue:
         """Dispatch the rest of `state` (mutated in place), then decode (rollouts, beam)."""
+        issue = self.dispatch(state, deadline)
+        if issue is not None:
+            return issue
+        if deadline is not None and time.monotonic() > deadline:
+            return _issue("time_limit", "budget_seconds", "dispatch ran out of time")
+        choice, sequences = state.plan()
+        decoded = decode(self._static.index, choice, sequences)
+        if isinstance(decoded, ScheduleIssue):
+            return decoded
+        return Dispatched(choice=choice, sequences=sequences, decoded=decoded)
+
+    def dispatch(self, state: DispatchState, deadline: float | None = None) -> ScheduleIssue | None:
+        """Place every op left in `state` (mutated in place), without the decode."""
         if state.issue is not None:
             return state.issue
         while not state.done:
@@ -710,13 +816,7 @@ class DispatchEngine:
             issue = self._step(state)
             if issue is not None:
                 return issue
-        if deadline is not None and time.monotonic() > deadline:
-            return _issue("time_limit", "budget_seconds", "dispatch ran out of time")
-        choice, sequences = state.plan()
-        decoded = decode(self._static.index, choice, sequences)
-        if isinstance(decoded, ScheduleIssue):
-            return decoded
-        return Dispatched(choice=choice, sequences=sequences, decoded=decoded)
+        return None
 
     def _step(self, state: DispatchState) -> ScheduleIssue | None:
         decision = self._nondelay(state) if self._mode == "nondelay" else self._active(state)
@@ -738,7 +838,7 @@ class DispatchEngine:
         conflict = [
             p for p, est in state.candidates(m).items() if est <= t + _EPS and state.admits(p, m)
         ]
-        return m, t, conflict
+        return m, t, state.within_campaign_limit(m, conflict)
 
     def _active(self, state: DispatchState) -> tuple[int, float, list[int]] | None:
         found = _conflict_set(state)
@@ -752,7 +852,7 @@ class DispatchEngine:
         self, state: DispatchState, m: int, t: float, conflict: list[int]
     ) -> ScheduleIssue | None:
         """Place the best op of `conflict` that fits on `m`; the first issue when none does."""
-        if self._follow(state, m):
+        if self._follow(state, m, conflict):
             return None
         first_issue: ScheduleIssue | None = None
         for p in self._ordered(state, m, t, conflict):
@@ -762,17 +862,23 @@ class DispatchEngine:
             first_issue = first_issue or issue
         return first_issue
 
-    def _follow(self, state: DispatchState, m: int) -> bool:
-        """Place the first follower of `m`'s last op whose gate is met (module docstring)."""
+    def _follow(self, state: DispatchState, m: int, conflict: list[int]) -> bool:
+        """Place the first follower of `m`'s last op whose gate is met (module docstring).
+
+        At a full campaign only a follower in `conflict` qualifies, so a chain keeps the limit.
+        """
         last = state.last_pos(m)
         if self._followers is None or last == _NONE:
             return False
         index = self._static.index
         machine_id = index.machines[m].id
         free = state.free_time(machine_id)
+        limited = state.campaign_is_full(m)
         for follower in self._followers(state, index.op_ids[last], machine_id):
             q = index.pos[follower]
             est = state.candidates(m).get(q)
+            if limited and q not in conflict:
+                continue
             if est is None or est > free + _EPS or not state.keeps_pinned_windows(q, m):
                 continue
             if state.place(q, m) is None:
@@ -780,7 +886,7 @@ class DispatchEngine:
         return False
 
     def _ordered(self, state: DispatchState, m: int, t: float, conflict: list[int]) -> list[int]:
-        """`conflict` by rule index, highest first; ties by op id."""
+        """`conflict` by rule index, highest first; ties by the engine's tie break."""
         index = self._static.index
         machine_id = index.machines[m].id
         last = state.last_pos(m)
@@ -789,8 +895,8 @@ class DispatchEngine:
             p: _as_key(self._rule.index(state, index.op_ids[p], machine_id, t, last_id))
             for p in conflict
         }
-        by_id = sorted(conflict, key=self._static.op_rank.__getitem__)
-        return sorted(by_id, key=keys.__getitem__, reverse=True)
+        by_tie = sorted(conflict, key=self._tie_rank.__getitem__)
+        return sorted(by_tie, key=keys.__getitem__, reverse=True)
 
 
 def _as_key(value: Priority) -> tuple[float, ...]:
@@ -805,9 +911,14 @@ class DispatchSolver:
 
     `rule_factory` builds a fresh rule per solve (rules may keep prepared tables). Returns
     FEASIBLE with the primary objective, or UNKNOWN with the engine's or decoder's issue.
+    Params (`SolveContext.params`): `tie_break`, one of `TIE_BREAKS`, and `id_order`, one of
+    `ID_ORDERS`; any other value gives UNKNOWN with `invalid_method_param`.
     """
 
     enforces_budget: ClassVar[bool] = True
+    honors_family_campaign: ClassVar[bool] = True
+    accepts_tie_break: ClassVar[bool] = True
+    accepts_id_order: ClassVar[bool] = True
 
     __slots__ = ("_mode", "_name", "_rule_factory")
 
@@ -838,7 +949,16 @@ class DispatchSolver:
         """One dispatch pass, cut off with `time_limit` at `context.deadline`."""
         started = time.perf_counter()
         index = ProblemIndex.build(problem)
-        engine = DispatchEngine(index, self._rule_factory(), mode=self._mode)
+        try:
+            tie_break = tie_break_param(context.params)
+            id_order = id_order_param(context.params)
+        except ValueError as error:
+            path = f"profile.method_params.{self._name}"
+            issue = _issue("invalid_method_param", path, str(error))
+            return dispatched_schedule(self._name, issue, index, objective, context, started)
+        engine = DispatchEngine(
+            index, self._rule_factory(), mode=self._mode, tie_break=tie_break, id_order=id_order
+        )
         return dispatch_schedule(self._name, engine, index, objective, context, started)
 
 

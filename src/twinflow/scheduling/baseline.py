@@ -66,6 +66,7 @@ from twinflow.scheduling.timeline import (
     SlotRequest,
     effective_calendar,
     hold_operators,
+    kept_start_message,
     material_gate,
     operator_retry,
 )
@@ -332,7 +333,7 @@ class _ListScheduler:
             if slot is not None and (best is None or _ranks_before(slot, option, best)):
                 best = _Candidate(option, request, slot)
         if best is None:
-            return _unplaceable(op.id, missed_max_lag)
+            return _unplaceable(op, missed_max_lag)
         self._commit(op.id, op.needs, best)
         return None
 
@@ -384,10 +385,13 @@ def _ranks_before(slot: Slot, option: _Option, best: _Candidate) -> bool:
     return (slot.end, option.preference_cost) < (best.slot.end, best.option.preference_cost)
 
 
-def _unplaceable(op_id: str, missed_max_lag: bool) -> ScheduleIssue:
+def _unplaceable(op: _Op, missed_max_lag: bool) -> ScheduleIssue:
+    op_id = op.id
     if missed_max_lag:
         message = f"{op_id}: no slot meets its max_lag after the predecessors already placed"
         return _issue("max_lag_unmet", op_id, message)
+    if op.latest_start is not None:
+        return _issue("no_feasible_slot", op_id, kept_start_message(op_id))
     message = f"{op_id}: no slot on any option within calendars, pins and operators"
     return _issue("no_feasible_slot", op_id, message)
 

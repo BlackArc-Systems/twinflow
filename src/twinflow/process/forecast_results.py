@@ -34,7 +34,10 @@ def _forecast_json(sid: str, fc: Forecast, run: ScenarioRun, units: str) -> dict
             "finish_p90_date": when(j.finish_p90_h),
             "late_chance": None if j.late_chance is None else round(j.late_chance, 3),
             "status": classify_forecast(
-                j.due_h, j.late_chance, late_chance=run.settings.late_chance
+                j.due_h,
+                j.late_chance,
+                late_chance=run.settings.late_chance,
+                risk_chance=run.settings.risk_chance,
             ),
             "days_late": {
                 "p50": None if j.days_late[0] is None else round(j.days_late[0], 2),

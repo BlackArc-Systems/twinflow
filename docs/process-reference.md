@@ -173,6 +173,8 @@ any key, one key at a time. The file is `src/twinflow/process/process-defaults.y
 | `sweep.busy_cap` | 1.5 | Busy is capped here in the file |
 | `sweep.replications` | 10 | Test runs for each volume point |
 | `forecast.late_chance` | 0.5 | An open job goes on the late list at this chance or more |
+| `forecast.risk_chance` | 0.2 | Under `late_chance`, a job at this chance or more counts as at risk |
+| `forecast.many_late` | 0.5 | More than this share of the jobs likely late reads "many late" |
 | `forecast.late_list_max` | 20 | The most jobs on the late list |
 | `words.near_full` | 0.7 | Busy at or above this reads "close to full" |
 | `words.mostly_guesses` | 0.5 | The share of guessed numbers that earns a caution |

@@ -2,7 +2,8 @@
 
 A machine uses its own calendar, else its work center's; neither means always working.
 Every calendar, and its overtime, runs to the same `calendars.expansion_end` (the expansion
-cap past the planning window, or the horizon end with `hard_horizon`; ruling A, DEV-12).
+cap past the planning window, or the horizon end with `hard_horizon`; ruling A, DEV-12), and
+starts `look_back_days` before `as_of`.
 
 Overtime (D-125) is a priced subset of working time. With `ErpPolicy.use_overtime` true, a
 machine's overtime is `machine.overtime` when set, else its work center's (the machine's
@@ -32,14 +33,14 @@ def machine_calendars(
 ) -> tuple[dict[str, str | None], tuple[Calendar, ...]]:
     """Each active machine's calendar id and every calendar a machine or pool uses, by id."""
     tz = ZoneInfo(snapshot.plant_timezone)
-    until = expansion_end(snapshot.as_of, profile.erp)
+    until, look_back = expansion_end(snapshot.as_of, profile.erp), profile.erp.look_back_days
     sources = {cal.id: cal for cal in reversed(snapshot.calendars)}  # first record wins
     expanded: dict[str, tuple[Interval, ...]] = {}
 
     def regular(calendar_id: str) -> tuple[Interval, ...]:
         if calendar_id not in expanded:
             source = sources[calendar_id]
-            expanded[calendar_id] = expand(source, tz, snapshot.as_of, until)
+            expanded[calendar_id] = expand(source, tz, snapshot.as_of, until, look_back)
         return expanded[calendar_id]
 
     regular_ids = _regular_calendar_ids(snapshot)
@@ -50,7 +51,7 @@ def machine_calendars(
         regular_id = regular_ids[machine_id]
         if regular_id is None:
             continue  # always working: overtime adds no working time
-        pieces = expand_overtime(overtime, tz, snapshot.as_of, until)
+        pieces = expand_overtime(overtime, tz, snapshot.as_of, until, look_back)
         calendar = _with_overtime(f"{regular_id}+ot:{machine_id}", regular(regular_id), pieces)
         assigned[machine_id] = calendar.id
         own.append(calendar)

@@ -34,6 +34,7 @@ import math
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -50,27 +51,33 @@ from twinflow.extensions.project import Project
 from twinflow.extensions.race import RaceResult, run_policy
 from twinflow.extensions.race import first_day_passed as _first_day_passed
 from twinflow.extensions.race import rank_by_day as _rank_by_day
+from twinflow.extensions.stock_alerts import DEFAULT_ALERTS, StockAlertSettings
 from twinflow.extensions.view import ModelFacts
 from twinflow.report import theme
-from twinflow.state.groups import GroupedView, Level, StockGroups
+from twinflow.state.groups import GroupedView, Level, StockGroups, default_views
 from twinflow.state.markov import MarkovChain
 from twinflow.state.records import LEDGER_PARTS, Move, Snapshot
 
 Episodes = Sequence[Sequence[Move]]
 Labeller = Callable[[Snapshot], str]
 
-LOW_COVER_DAYS = 3.0  # the RL repo's low / medium / high bands, in days of cover
-HIGH_COVER_DAYS = 10.0
+# The default low / medium / high bands (RL repo), in days of cover.
+LOW_COVER_DAYS = DEFAULT_ALERTS.low_cover_days
+HIGH_COVER_DAYS = DEFAULT_ALERTS.high_cover_days
 COVER_CAP_DAYS = 30.0  # the inventory grid's colour scale stops here
-BUCKETED = GroupedView(
-    "bucketed",
-    stock=StockGroups(
-        by="days_of_cover",
-        levels=(Level("low", LOW_COVER_DAYS), Level("medium", HIGH_COVER_DAYS), Level("high")),
-    ),
-    setup="thing",
-)
-"""Every product low / medium / high plus the product on the press (RL repo `bucketed`)."""
+
+
+def bucketed_view(alerts: StockAlertSettings = DEFAULT_ALERTS) -> GroupedView:
+    """Every product low / medium / high plus the product on the press (RL repo `bucketed`)."""
+    low, high = Level("low", alerts.low_cover_days), Level("medium", alerts.high_cover_days)
+    return GroupedView(
+        "bucketed",
+        stock=StockGroups(by="days_of_cover", levels=(low, high, Level("high"))),
+        setup="thing",
+    )
+
+
+BUCKETED = bucketed_view()
 
 
 def _fmt(settings: Mapping[str, Any]) -> str:
@@ -224,6 +231,25 @@ def with_horizon(project: Project, horizon: int) -> Project:
         raise ValueError("a custom engine sets its own horizon; change it in the capsule")
     model: StepModel = dataclasses.replace(project.model, horizon=horizon)
     return dataclasses.replace(project, model=model, facts=ModelFacts.from_step_model(model))
+
+
+def with_alerts(project: Project, alerts: StockAlertSettings) -> Project:
+    """The same project under other stock and report limits, such as those of a policy.
+
+    Race the project this returns: the bands of the state map are fixed when the race runs.
+    The limits also go into the capsule, so a stored race names the numbers in force."""
+    if alerts == project.config.alerts:
+        return project
+    limits = dataclasses.asdict(alerts)
+    named = {f"experiment.alerts.{name}": value for name, value in limits.items()}
+    return dataclasses.replace(
+        project,
+        capsule=project.capsule.edit(
+            "/experiment", {**project.capsule.experiment, "alerts": limits}
+        ),
+        config=dataclasses.replace(project.config, values={**project.config.values, **named}),
+        views=MappingProxyType({**project.views, **default_views(alerts)}),
+    )
 
 
 def horizon_table(
@@ -694,17 +720,21 @@ def markov_network(chains: Mapping[str, MarkovChain]) -> go.Figure:
     return fig
 
 
-def cover_levels(cover: npt.NDArray[np.float64]) -> npt.NDArray[np.int64]:
-    """0 = low (< 3 days of cover), 1 = medium (< 10), 2 = high (RL repo bands)."""
-    return ((cover >= LOW_COVER_DAYS).astype(np.int64) + (cover >= HIGH_COVER_DAYS)).astype(
-        np.int64
-    )
+def cover_levels(
+    cover: npt.NDArray[np.float64], alerts: StockAlertSettings = DEFAULT_ALERTS
+) -> npt.NDArray[np.int64]:
+    """0 = low (by default < 3 days of cover), 1 = medium (< 10), 2 = high (RL repo bands)."""
+    above_low = (cover >= alerts.low_cover_days).astype(np.int64)
+    return (above_low + (cover >= alerts.high_cover_days)).astype(np.int64)
 
 
-def inventory_grid(project: Project, moves: Sequence[Move]) -> go.Figure:
+def inventory_grid(
+    project: Project, moves: Sequence[Move], alerts: StockAlertSettings | None = None
+) -> go.Figure:
     """One run, two heatmaps: days of cover by product by day (capped at 30), and the same
     as low / medium / high; dashed lines mark the days the press changed product (RL repo
-    `plot_inventory_grid`). `moves` is one run, in day order."""
+    `plot_inventory_grid`). `moves` is one run, in day order; `alerts` left out means
+    the project's own."""
     products = list(project.facts.products)
     rates = np.array([project.facts.demand_rate[p] for p in products], dtype=float)
     stock = np.array([[m.before.stock[p] for m in moves] for p in products], dtype=float)
@@ -725,7 +755,7 @@ def inventory_grid(project: Project, moves: Sequence[Move]) -> go.Figure:
     )
     fig.add_trace(
         go.Heatmap(
-            z=cover_levels(cover),
+            z=cover_levels(cover, alerts or project.config.alerts),
             x=days,
             y=products,
             zmin=0,
@@ -767,6 +797,7 @@ __all__ = [
     "action_values",
     "aliasing_table",
     "analysis_view",
+    "bucketed_view",
     "cover_levels",
     "cumulative_profit",
     "entropy_bits",
@@ -784,5 +815,6 @@ __all__ = [
     "run_episodes",
     "tuning_summary",
     "tuning_trials",
+    "with_alerts",
     "with_horizon",
 ]

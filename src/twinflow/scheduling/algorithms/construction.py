@@ -416,6 +416,11 @@ class ConstructionSolver:
         return self._name
 
     @property
+    def honors_family_campaign(self) -> bool:
+        """Not `forward_load`: gap insertion can put an op inside a campaign."""
+        return self._name != "forward_load"
+
+    @property
     def capabilities(self) -> frozenset[Feature]:
         """Every feature: placement goes through the shared timelines and the decoder."""
         return frozenset(Feature)

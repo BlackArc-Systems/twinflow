@@ -328,6 +328,7 @@ class BeamSolver:
     """Filtered beam search behind the `Solver` seam (COMP-019)."""
 
     enforces_budget: ClassVar[bool] = True
+    honors_family_campaign: ClassVar[bool] = True
 
     __slots__ = ()
 

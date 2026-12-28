@@ -14,15 +14,18 @@ import dataclasses
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from typing import Any
 
+from twinflow.alerts import ForecastLimits
 from twinflow.model.loader import parse_document
 
 DEFAULTS_FILE = "process-defaults.yaml"
 PACKAGE_DEFAULTS = Path(__file__).parent / DEFAULTS_FILE
+DIGEST_SKIPS = "digest_skips"
+"""Field metadata: the value at which `config_digest` leaves the field out."""
 
 
 def _merge(base: Mapping[str, Any], over: Mapping[str, Any]) -> dict[str, Any]:
@@ -82,6 +85,8 @@ _FIELDS: dict[str, tuple[tuple[str, ...], tuple[Any, str]]] = {
     "busy_limit": (("sweep", "busy_limit"), _POSITIVE),
     "busy_cap": (("sweep", "busy_cap"), _POSITIVE),
     "late_chance": (("forecast", "late_chance"), _SHARE),
+    "risk_chance": (("forecast", "risk_chance"), _SHARE),
+    "many_late": (("forecast", "many_late"), _SHARE),
     "late_list_max": (("forecast", "late_list_max"), _COUNT),
     "near_full": (("words", "near_full"), _SHARE),
     "mostly_guesses": (("words", "mostly_guesses"), _SHARE),
@@ -118,6 +123,9 @@ class AnalysisSettings:
     top_n: int
     changes_max: int
     almost_full: float
+    # Added later: left out of `config_digest` at this value, so stored digests still match.
+    risk_chance: float = field(metadata={DIGEST_SKIPS: 0.2})
+    many_late: float = field(metadata={DIGEST_SKIPS: 0.5})
 
     @classmethod
     def from_block(cls, block: Mapping[str, Any]) -> AnalysisSettings:
@@ -148,11 +156,31 @@ def _default_settings() -> AnalysisSettings:
     return AnalysisSettings.from_block(_package_defaults()["analysis"])
 
 
-def load_analysis_settings(project_dir: str | Path | None = None) -> AnalysisSettings:
-    """Analysis settings for a project folder (package defaults when it has none)."""
+def load_analysis_settings(
+    project_dir: str | Path | None = None, limits: ForecastLimits | None = None
+) -> AnalysisSettings:
+    """Analysis settings for a project folder (package defaults when it has none). `limits`
+    from the caller win over the project's file."""
     if project_dir is None:
-        return AnalysisSettings.default()
-    return AnalysisSettings.from_block(load_defaults(project_dir).get("analysis") or {})
+        settings = AnalysisSettings.default()
+    else:
+        settings = AnalysisSettings.from_block(load_defaults(project_dir).get("analysis") or {})
+    if limits is not None:
+        return dataclasses.replace(settings, **dataclasses.asdict(limits))
+    # A file from before `risk_chance` existed may hold a low `late_chance` alone: still valid.
+    if settings.risk_chance != AnalysisSettings.default().risk_chance:
+        _limits_of(settings)
+    return settings
+
+
+def forecast_limits(project_dir: str | Path | None = None) -> ForecastLimits:
+    """The forecast limits in force for a project folder: its own file over the package's.
+    Raises ValueError when risk_chance is above late_chance."""
+    return _limits_of(load_analysis_settings(project_dir))
+
+
+def _limits_of(settings: AnalysisSettings) -> ForecastLimits:
+    return ForecastLimits(settings.late_chance, settings.risk_chance, settings.many_late)
 
 
 # --- config digest -------------------------------------------------------------------------------
@@ -160,7 +188,11 @@ def load_analysis_settings(project_dir: str | Path | None = None) -> AnalysisSet
 
 def _plain(value: Any) -> Any:
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        out = {f.name: _plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
+        out = {
+            f.name: _plain(getattr(value, f.name))
+            for f in dataclasses.fields(value)
+            if DIGEST_SKIPS not in f.metadata or getattr(value, f.name) != f.metadata[DIGEST_SKIPS]
+        }
         kind = getattr(type(value), "kind", None)
         if isinstance(kind, str):
             out["kind"] = kind

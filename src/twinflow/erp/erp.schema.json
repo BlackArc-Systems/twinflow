@@ -733,6 +733,33 @@
           ],
           "default": null
         },
+        "outside_alternates": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/OutsideProcess"
+          },
+          "maxItems": 100,
+          "title": "Outside Alternates",
+          "type": "array"
+        },
+        "predecessors": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 50,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Predecessors"
+        },
         "qty_complete": {
           "minimum": 0,
           "title": "Qty Complete",
@@ -793,6 +820,12 @@
           ],
           "title": "Status",
           "type": "string"
+        },
+        "wait_seconds": {
+          "default": 0.0,
+          "minimum": 0,
+          "title": "Wait Seconds",
+          "type": "number"
         },
         "work_center_id": {
           "maxLength": 200,
@@ -1230,7 +1263,7 @@
     },
     "RoutingOperation": {
       "additionalProperties": false,
-      "description": "A standard routing step; at least one option unless it is an outside process.",
+      "description": "A standard routing step; at least one option unless it is an outside process.\n\n`outside_alternates` lists other vendors that can do an outside step. It is left out of\nevery dump while empty, so a snapshot stored before the field existed keeps its digest.\n`wait_seconds` (time after the step, such as cooling) and `predecessors` (the steps this one\nfollows) are left out at their defaults too. `predecessors` None is the step before this one\nby sequence; an empty tuple is no predecessor, and it stays in the dump.",
       "properties": {
         "batch": {
           "anyOf": [
@@ -1287,6 +1320,33 @@
           ],
           "default": null
         },
+        "outside_alternates": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/OutsideProcess"
+          },
+          "maxItems": 100,
+          "title": "Outside Alternates",
+          "type": "array"
+        },
+        "predecessors": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 50,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Predecessors"
+        },
         "queue_seconds": {
           "minimum": 0,
           "title": "Queue Seconds",
@@ -1316,6 +1376,12 @@
           },
           "title": "Setup Params",
           "type": "object"
+        },
+        "wait_seconds": {
+          "default": 0.0,
+          "minimum": 0,
+          "title": "Wait Seconds",
+          "type": "number"
         },
         "work_center_id": {
           "maxLength": 200,

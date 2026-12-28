@@ -27,6 +27,22 @@ The plastics-molding showcase now prints the same line count on macOS and Linux,
 - **Release checks:** smoke scripts for the wheel, the starter project, client replay and the
   release, plus a planner benchmark and a workspace size budget.
 
+### Flow control and scheduling policy
+
+- **Scheduling policy:** scheduling choices are one named, versioned policy that compiles
+  into engine and ERP settings. A policy can set who gets scarce material first, the drum's
+  share of the solve budget, the tie break, and the report and forecast limits.
+- **Flow control:** one scheduler for the plan rows, with release dates, drum-buffer-rope,
+  buffer status, a dispatch list, promise dates and rush options. Each late order names its
+  cause, with record numbers.
+- **ERP:** route branches, wait times, alternate machines and vendor swaps, and orders and
+  quotes read for flow control. Work is held until its release date.
+- **Replanning:** react to shop events with a replan, a rush insert or no change, and measure
+  how much of the previous plan a new schedule moved.
+- **Demand:** forecast demand per item, with the method chosen by backtest.
+- **Forecast limits:** `late_chance`, `risk_chance` and `many_late` set the late words in
+  forecasts, the late list and the run report.
+
 ### TF-006: state layer, drop-in rules and decision reports
 
 This block covers the TF-006 work. It is the first release where a plant's rules, views and

@@ -27,14 +27,17 @@ routing (REQ-163). Pure and deterministic: no clock read.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
-from collections.abc import Hashable, Iterable
+from collections.abc import Hashable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
 
-from twinflow.erp._checks import issue
+from twinflow.erp._checks import DONE_OPERATION_STATUSES, issue, no_active_option
+from twinflow.erp._delays import known_delays
 from twinflow.erp._jobs import JobHead, build_job, job_heads, jobs_order, running_machines
 from twinflow.erp._machine_calendars import machine_calendars
 from twinflow.erp._operations import (
@@ -42,16 +45,22 @@ from twinflow.erp._operations import (
     build_shop_index,
     make_operation,
     processing_options,
-    walk_route,
+    swap_vendors,
 )
 from twinflow.erp._paused import off_shift_pools, paused_locks
-from twinflow.erp.calendars import horizon_seconds
+from twinflow.erp._routes import route_issues, walk_route
+from twinflow.erp.calendars import (
+    calendar_limit_days,
+    expansion_seconds,
+    horizon_days_for,
+    horizon_seconds,
+)
 from twinflow.erp.issues import ErpIssue
 from twinflow.erp.materials import material_ready_times
-from twinflow.erp.profile import PlanningProfile, profile_digest
-from twinflow.erp.schema import ErpSnapshot, Lineage, Routing
+from twinflow.erp.profile import ErpPolicy, PlanningProfile, profile_digest
+from twinflow.erp.schema import ErpSnapshot, Lineage, Routing, RoutingOperation
 from twinflow.erp.validate import validate_snapshot
-from twinflow.scheduling import parse_request
+from twinflow.scheduling import KnownDelay, parse_request
 from twinflow.scheduling.model import (
     BatchCapacity,
     Id,
@@ -70,9 +79,15 @@ from twinflow.scheduling.model import (
 __all__ = [
     "BUILDER_VERSION",
     "BuildResult",
+    "FarDue",
     "RushOrder",
+    "VendorSwap",
     "build_problem_from_erp",
     "build_rush_job",
+    "due_after_calendar",
+    "far_due",
+    "find_routing",
+    "rush_vendor_swaps",
 ]
 
 BUILDER_VERSION = "erp-build-1"
@@ -81,11 +96,38 @@ REQUEST_SCHEMA_VERSION: Literal["2.0"] = "2.0"
 _SEVERITY_RANK = {"hard": 0, "soft": 1}
 
 
+@dataclass(frozen=True)
+class FarDue:
+    """An order due after the calendars end.
+
+    `horizon_days` is the setting that reaches the date, None when it is past `limit_days`.
+    """
+
+    order: str
+    day: dt.date
+    horizon_days: int | None
+    limit_days: int
+
+
+class VendorSwap(BaseModel):
+    """An outside operation planned at a faster vendor than the one the ERP names."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: str
+    from_vendor_id: str
+    to_vendor_id: str
+    from_lead_seconds: float
+    to_lead_seconds: float
+
+
 class BuildResult(BaseModel):
     """The outcome of one build: a ready request, or the hard issues that block it.
 
     `horizon_seconds` is the planning window length (`profile.erp.horizon_days` real days),
-    in both horizon modes; plans flag jobs that end past it (ruling A).
+    in both horizon modes; plans flag jobs that end past it (ruling A). `vendor_swaps` names
+    every outside op that `vendor_swap = "when_faster"` moved to another vendor. `delays` are the
+    parts of each release, ready time and lag, with the record behind each (`_delays.py`).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -100,6 +142,8 @@ class BuildResult(BaseModel):
     counts: dict[str, int]
     lineage_index: dict[str, Lineage]
     horizon_seconds: float
+    vendor_swaps: tuple[VendorSwap, ...] = ()
+    delays: tuple[KnownDelay, ...] = ()
 
 
 class RushOrder(BaseModel):
@@ -134,23 +178,29 @@ def build_problem_from_erp(snapshot: ErpSnapshot, profile: PlanningProfile) -> B
 def build_rush_job(
     snapshot: ErpSnapshot, profile: PlanningProfile, rush: RushOrder
 ) -> Job | tuple[ErpIssue, ...]:
-    """The rush order as a TF-002 job, or `(no_routing,)` when the item has no usable routing.
+    """The rush order as a TF-002 job, or the issue that prevents it, such as `no_routing`.
 
     `routing_id` picks a routing of the item; without it the item's smallest routing id wins.
     The job takes the rush class, `release` 0 and `due` = real seconds from `as_of`.
     """
-    routing = _rush_routing(snapshot, rush)
+    routing = find_routing(snapshot, rush.item_id, rush.routing_id)
     if routing is None:
         return (issue("no_routing", "$.routings", None),)
+    if len({op.op_id for op in routing.operations}) < len(routing.operations):
+        return (issue("duplicate_key", "$.routings", routing.lineage),)
+    broken = tuple(route_issues(routing.operations, "$.routings", routing.lineage))
+    if broken:
+        return broken
     shop = build_shop_index(snapshot, profile.erp)
-    walk = walk_route(routing.operations)
+    walk = walk_route(swap_vendors(routing.operations, profile.erp), profile.erp)
     if not walk.steps:
         return (issue("no_in_plant_rush_operation", "$.routings", routing.lineage),)
     operations = []
     for step in walk.steps:
         options = processing_options(step.op, shop)
         if not options:
-            return (issue("no_active_option", "$.routings", step.op.lineage),)
+            alternates = profile.erp.use_alternates
+            return (no_active_option("$.routings", step.op.lineage, alternates),)
         operations.append(
             make_operation(
                 rush.order_id,
@@ -158,7 +208,7 @@ def build_rush_job(
                 options,
                 quantity=rush.quantity,
                 batch_default=rush.item_id,
-                ready_time=step.queue,
+                ready_time=step.ready,
                 status=OperationStatus(),
                 policy=profile.erp,
             )
@@ -175,6 +225,40 @@ def build_rush_job(
     )
 
 
+def due_after_calendar(
+    snapshot: ErpSnapshot, policy: ErpPolicy, problem: Problem
+) -> tuple[FarDue, ...]:
+    """Open orders due after the calendars end.
+
+    "As late as possible" has no answer for them, so a caller refuses to plan them backward.
+    """
+    open_jobs = {job.id for job in problem.jobs if job.status == "open"}
+    heads = (head for head in job_heads(snapshot, policy) if head.order.id in open_jobs)
+    return tuple(far for head in heads if (far := far_due(head, policy)) is not None)
+
+
+def far_due(head: JobHead, policy: ErpPolicy) -> FarDue | None:
+    """The due date of an order when it is after the calendars end; None when it is not."""
+    if head.due is None or head.due_day is None or head.due <= expansion_seconds(policy):
+        return None
+    return FarDue(
+        order=head.order.id,
+        day=head.due_day,
+        horizon_days=horizon_days_for(head.due, policy),
+        limit_days=calendar_limit_days(policy),
+    )
+
+
+def rush_vendor_swaps(
+    snapshot: ErpSnapshot, profile: PlanningProfile, rush: RushOrder
+) -> tuple[VendorSwap, ...]:
+    """The vendor swaps inside the job `build_rush_job` gives for the same arguments."""
+    routing = find_routing(snapshot, rush.item_id, rush.routing_id)
+    if routing is None:
+        return ()
+    return tuple(_vendor_swaps(rush.order_id, routing.operations, profile.erp))
+
+
 # --- build steps -------------------------------------------------------------------------------
 
 
@@ -188,7 +272,7 @@ def _build(
     policy = profile.erp
     shop = build_shop_index(snapshot, policy)
     heads = job_heads(snapshot, policy)
-    plan = material_ready_times(snapshot, jobs_order(heads), policy)
+    plan = material_ready_times(snapshot, jobs_order(heads, policy), policy)
     running = running_machines(heads, shop, off_shift_pools(snapshot))
     jobs: list[Job] = []
     builder_issues: list[ErpIssue] = []
@@ -219,7 +303,33 @@ def _build(
         counts=_counts(problem, heads),
         lineage_index=_lineage_index(heads),
         horizon_seconds=window,
+        vendor_swaps=tuple(
+            swap
+            for head in heads
+            for swap in _vendor_swaps(
+                head.order.id,
+                [op for op in head.order.operations if op.status not in DONE_OPERATION_STATUSES],
+                policy,
+            )
+        ),
+        delays=known_delays(heads, plan, policy),
     )
+
+
+def _vendor_swaps(
+    job_id: str, operations: Sequence[RoutingOperation], policy: ErpPolicy
+) -> Iterator[VendorSwap]:
+    """One record per op of the job that `swap_vendors` sends to another vendor."""
+    for before, after in zip(operations, swap_vendors(operations, policy), strict=True):
+        if before.outside is None or after.outside is None or before.outside == after.outside:
+            continue
+        yield VendorSwap(
+            operation_id=f"{job_id}:{before.op_id}",
+            from_vendor_id=before.outside.vendor_id,
+            to_vendor_id=after.outside.vendor_id,
+            from_lead_seconds=before.outside.lead_seconds,
+            to_lead_seconds=after.outside.lead_seconds,
+        )
 
 
 def _problem(
@@ -233,8 +343,13 @@ def _problem(
     """Assemble the TF-002 problem; every collection sorted by id."""
     machine_ids_to_calendar, calendars = machine_calendars(snapshot, profile)
     machines = _machines(shop, machine_ids_to_calendar, jobs, heads)
-    functions = {function.id: function for function in profile.erp.setup_functions.values()}
     policy = profile.erp
+    functions = {function.id: function for function in policy.setup_functions.values()}
+    if policy.whole_seconds:
+        functions = {
+            key: function.model_copy(update={"whole_seconds": True})
+            for key, function in functions.items()
+        }
     return Problem(
         id=_problem_id(digests),
         now=0.0,
@@ -298,15 +413,18 @@ def _work_centers(
     )
 
 
-def _rush_routing(snapshot: ErpSnapshot, rush: RushOrder) -> Routing | None:
-    """The named routing when it belongs to the item, else the item's smallest routing id."""
+def find_routing(snapshot: ErpSnapshot, item: str | None, routing_id: str | None) -> Routing | None:
+    """The named routing when it belongs to the item, else the item's smallest routing id.
+
+    Without an item the routing's name is enough.
+    """
     routings = sorted(
-        (routing for routing in snapshot.routings if routing.item_id == rush.item_id),
+        (routing for routing in snapshot.routings if item is None or routing.item_id == item),
         key=lambda routing: routing.id,
     )
-    if rush.routing_id is None:
+    if routing_id is None:
         return routings[0] if routings else None
-    return next((routing for routing in routings if routing.id == rush.routing_id), None)
+    return next((routing for routing in routings if routing.id == routing_id), None)
 
 
 # --- envelope ----------------------------------------------------------------------------------

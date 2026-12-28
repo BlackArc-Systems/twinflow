@@ -39,7 +39,7 @@ from twinflow.application._planning_models import (
 )
 from twinflow.application.planning_artifacts import Provenance
 from twinflow.application.portfolio_port import CandidateLike, PortfolioResultLike
-from twinflow.erp.build import BuildResult, RushOrder
+from twinflow.erp.build import BuildResult, RushOrder, VendorSwap
 from twinflow.erp.calendars import horizon_seconds
 from twinflow.erp.profile import PlanningProfile
 from twinflow.erp.rush_materials import interpret_rush_materials
@@ -65,6 +65,7 @@ RecordRow = tuple[str, str, dict[str, Any]]
 """`(kind, id, body)` of one record to store."""
 
 MAX_REPORTED_ISSUES = 500
+MAX_REPORTED_SWAPS = 500
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,8 @@ def build_records(
         counts=dict(result.counts),
         issues=result.issues[:MAX_REPORTED_ISSUES],
         issue_total=len(result.issues),
+        vendor_swaps=result.vendor_swaps[:MAX_REPORTED_SWAPS],
+        vendor_swap_total=len(result.vendor_swaps),
     )
     summary = record.model_dump(mode="json")
     snapshot_body = {
@@ -141,10 +144,16 @@ def build_records(
             },
             "profile": profile.model_dump(mode="json"),
             "horizon_seconds": result.horizon_seconds,
+            **vendor_swap_fields(result.vendor_swaps),
             **provenance.record_fields(),
         }
         rows.append(("problems", record.problem_id, problem_body))
     return record, rows
+
+
+def vendor_swap_fields(swaps: tuple[VendorSwap, ...]) -> dict[str, Any]:
+    """The `vendor_swaps` of a stored record; nothing at all when no vendor was swapped."""
+    return {"vendor_swaps": [swap.model_dump(mode="json") for swap in swaps]} if swaps else {}
 
 
 def objective_values(values: Mapping[ObjectiveKind, float]) -> dict[str, float]:
@@ -329,6 +338,7 @@ def rush_records(
     source: ReconstructedPlan,
     rush: RushOrder,
     snapshot: ErpSnapshot,
+    swaps: tuple[VendorSwap, ...] = (),
 ) -> tuple[RushRecord, list[RecordRow]]:
     """The summary and the one `plans` record of a rush insertion."""
     schedule = result.schedule.model_dump(mode="json", exclude={"assignments"})
@@ -353,9 +363,11 @@ def rush_records(
             snapshot, rush, snapshot_digest=problem.snapshot_digest
         ),
         displaced_commitments=displaced,
+        vendor_swaps=swaps,
     )
     body = {
         **_plan_body(problem, plan_id, origin),
+        **vendor_swap_fields(swaps),
         "evidence_kind": "rush_insert",
         "schedule": schedule,
         "assignments": _assignments(result.schedule, job_of),

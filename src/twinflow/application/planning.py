@@ -89,7 +89,13 @@ from twinflow.application.plan_source import check_plan
 from twinflow.application.planning_artifacts import PlanningArtifacts, Provenance
 from twinflow.application.portfolio_port import PortfolioApi
 from twinflow.application.workspace import Workspace
-from twinflow.erp.build import BUILDER_VERSION, RushOrder, build_problem_from_erp, build_rush_job
+from twinflow.erp.build import (
+    BUILDER_VERSION,
+    RushOrder,
+    build_problem_from_erp,
+    build_rush_job,
+    rush_vendor_swaps,
+)
 from twinflow.erp.digest import snapshot_digest
 from twinflow.erp.profile import PlanningProfile, profile_digest
 from twinflow.erp.schema import ErpSnapshot
@@ -525,6 +531,7 @@ class PlanningService:
                 budget,
             )
             new_plan_id = f"rush-{uuid.uuid4().hex}"
+            swaps = rush_vendor_swaps(snapshot, problem.profile, rush)
             origin = {
                 "method": "insert_rush_order",
                 "previous_plan_id": plan_id,
@@ -543,6 +550,7 @@ class PlanningService:
                 source=source,
                 rush=rush,
                 snapshot=snapshot,
+                swaps=swaps,
             )
             return f"plans/{new_plan_id}", rows, summary
 

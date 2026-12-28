@@ -6,8 +6,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from twinflow.process.canvas import Canvas
-from twinflow.process.forecast_status import forecast_status
+from twinflow.process.forecast_status import classify_forecast, forecast_status
 from twinflow.process.overlay import TODAY, Overlay
+from twinflow.process.settings import AnalysisSettings
 
 
 def _busiest(sc: Mapping[str, Any]) -> tuple[float | None, str | None]:
@@ -50,7 +51,11 @@ def model_metrics(doc: Mapping[str, Any], request: str) -> tuple[dict[str, Any],
     return {k: v for k, v in metrics.items() if v is not None}, headline, level
 
 
-def forecast_metrics(doc: Mapping[str, Any]) -> tuple[dict[str, Any], str, str]:
+def forecast_metrics(
+    doc: Mapping[str, Any], settings: AnalysisSettings | None = None
+) -> tuple[dict[str, Any], str, str]:
+    """Forecast figures and the late level. With `settings`, each job is judged by its
+    forecast limits; without, by the status recorded with the run."""
     block = (doc.get("forecast") or {}).get("scenarios") or []
     fc = next((b for b in block if b.get("scenario") == TODAY), block[0] if block else None)
     if fc is None:
@@ -58,7 +63,18 @@ def forecast_metrics(doc: Mapping[str, Any]) -> tuple[dict[str, Any], str, str]:
     jobs = fc.get("jobs") or []
     with_due = [j for j in jobs if j.get("due_days") is not None]
     chance = [float(j["late_chance"]) for j in with_due if j.get("late_chance") is not None]
-    statuses = [forecast_status(job) for job in with_due]
+    statuses = [
+        forecast_status(job)
+        if settings is None
+        else classify_forecast(
+            job.get("due_days"),
+            job.get("late_chance"),
+            late_chance=settings.late_chance,
+            risk_chance=settings.risk_chance,
+        )
+        for job in with_due
+    ]
+    many_late = AnalysisSettings.default().many_late if settings is None else settings.many_late
     late = statuses.count("late")
     risk = statuses.count("at_risk") + statuses.count("not_done")
     of = len(with_due)
@@ -83,7 +99,7 @@ def forecast_metrics(doc: Mapping[str, Any]) -> tuple[dict[str, Any], str, str]:
         "all_on_time"
         if late == 0 and risk == 0
         else "many_late"
-        if late * 2 > of
+        if late > many_late * of
         else "most_on_time"
     )
     return {k: v for k, v in metrics.items() if v is not None}, str(fc.get("headline") or ""), level
