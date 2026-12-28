@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from importlib import import_module
 from typing import Any
 
@@ -9,7 +10,7 @@ import pytest
 from _flow_shop import daily_hours, order, snapshot, step
 
 from twinflow.erp.schema import ErpSnapshot
-from twinflow.flow.answers import StepRef
+from twinflow.flow.answers import PlanAnswer, StepRef
 from twinflow.flow.explain import why_this_order
 from twinflow.flow.plan import plan
 from twinflow.flow.policy import PRESETS
@@ -69,6 +70,71 @@ def test_a_drum_plan_keeps_the_frozen_window_of_the_released_plan() -> None:
 
     assert baked() == ["WO-2", "WO-1"]
     assert baked(frozen_hours=2) == ["WO-1", "WO-2"]
+
+
+def _shift_shop(**extra: Any) -> ErpSnapshot:
+    """Open 06:00 to 14:00 every day. Cutting takes 1 h and 7 s, and the oven is the drum."""
+    cut = 1 + 7 / 3600
+    orders = [
+        order(f"WO-{n}", f"2026-10-{5 + n:02d}", step("10", cut, "CUT"), step("20", 3, "OVEN"))
+        for n in range(1, 7)
+    ]
+    shop = snapshot(*orders, machines=MACHINES, calendar=daily_hours(6, 14))
+    return ErpSnapshot.model_validate(shop.model_dump() | extra)
+
+
+def _saved(answer: PlanAnswer) -> PlanAnswer:
+    """The plan as a caller stores it, in whole seconds."""
+    rows = tuple(
+        row.model_copy(
+            update={
+                name: datetime.fromisoformat(getattr(row, name)).replace(microsecond=0).isoformat()
+                for name in ("start", "setup_end", "finish")
+            }
+        )
+        for row in answer.rows
+    )
+    return answer.model_copy(update={"rows": rows})
+
+
+WHOLE_SECONDS = {**_policy("OVEN", "edd"), "horizon": {"whole_seconds": True}}
+
+
+def test_a_drum_plan_in_whole_seconds_has_no_parts_of_a_second() -> None:
+    released = plan(_shift_shop(as_of="2026-10-05T05:30:00+00:00"), WHOLE_SECONDS)
+    assert released.rows and _saved(released).rows == released.rows
+
+
+@pytest.mark.parametrize("frozen_hours", [0, 48])
+@pytest.mark.parametrize("as_of", ["2026-10-05T05:30:00+00:00", "2026-10-05T05:45:00+00:00"])
+def test_a_second_drum_plan_without_a_change_moves_nothing(as_of: str, frozen_hours: int) -> None:
+    released = _saved(plan(_shift_shop(as_of="2026-10-05T05:30:00+00:00"), WHOLE_SECONDS))
+    policy = {**WHOLE_SECONDS, "reschedule": {"frozen_hours": frozen_hours}}
+    again = plan(_shift_shop(as_of=as_of), policy, previous_plan=released)
+    assert (again.status, again.issues) == ("planned", ())
+    assert again.rows == released.rows
+    assert again.released_from_frozen == ()
+
+
+@pytest.mark.parametrize(("center", "solver"), [("OVEN", "edd"), (None, "edd"), (None, "baseline")])
+def test_a_frozen_step_that_cannot_keep_its_start_is_named(center: str | None, solver: str) -> None:
+    """The cut was planned for 1 h. It runs now and has 5 h left, so the oven cannot start at 13."""
+    rules = _policy(center, "edd")
+    rules["solvers"]["daily"] = [solver]
+    released = plan(_shop(), rules)
+    shop = snapshot(
+        order(
+            "WO-1", "2026-10-06", step("10", 5, "CUT", status="in_process"), step("20", 9, "OVEN")
+        ),
+        machines=MACHINES,
+    )
+    policy = {**rules, "reschedule": {"frozen_hours": 48}}
+    answer = plan(shop, policy, previous_plan=released)
+    assert answer.status == "refused"
+    assert (
+        "WO-1:20: its start is frozen or locked, and it cannot start then: the work before it, "
+        "its machine, its crew or its calendar is not ready"
+    ) in {issue.message for issue in answer.issues}
 
 
 def test_an_unknown_drum_center_is_refused_by_name() -> None:

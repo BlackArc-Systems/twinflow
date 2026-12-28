@@ -238,6 +238,11 @@ def _fit_between(
     return None
 
 
+def first_slot(request: SlotRequest) -> Slot | None:
+    """The earliest slot on a machine with no other work and no setup; None when none is left."""
+    return _fit_between(request, 0.0, request.earliest_start, math.inf, _NO_WARMUP)
+
+
 class MachineTimeline:
     """Placed occupations of one machine, sorted by start (see the module docstring).
 
@@ -722,6 +727,14 @@ def material_gate(release: float, links: Iterable[tuple[LagLink, Placed]]) -> Ga
         if link.overlap is not None:
             lots.append((pred.end, link.overlap))
     return Gate(ready, limit, tuple(lots))
+
+
+def kept_start_message(op_id: str) -> str:
+    """Why an operation that a lock or the frozen zone holds at its start has no slot."""
+    return (
+        f"{op_id}: its start is frozen or locked, and it cannot start then: the work before it, "
+        "its machine, its crew or its calendar is not ready"
+    )
 
 
 class SlotCheck:

@@ -142,7 +142,7 @@ service passes one yet.
 | `tie_break` param: `op_id`, `due`, `release`, `weight` | dispatch solvers | What decides between equal priorities. `op_id` is today and always the last resort. |
 | `SchedulingProfile.expedite_class` | overrides | Tier an expedite override gives. 4 today. |
 | `reschedule` params `max_degradation`, `warm_rule` | reactive | Today's constants become params with the same defaults. |
-| `solve_with_drum(request, center_id, drum_pipelines, rest_pipelines, ...)` | `scheduling/drum.py` | Schedule the drum first, hold its machines and earliest starts, then plan the rest. Verified on the original problem. |
+| `solve_with_drum(request, center_id, drum_pipelines, rest_pipelines, ...)` | `scheduling/drum.py` | Schedule the drum first, hold its machines and its order, then plan the rest. Verified on the original problem. |
 | `plan_figures(problem, schedule, center)` | `scheduling/figures.py` | Late jobs, on-time share, overtime worked and hours at one center, to compare two plans. |
 | `churn_percent(previous, schedule, tolerance)` | `scheduling/stability.py` | Share of still-open operations of the previous plan that moved. |
 | `late_facts(...)`, `order_facts(...)` | `scheduling/explain.py` | Why a job is late, and why one operation ran before another, as facts with ids and seconds. `late_jobs` lists the late ones. |
@@ -176,7 +176,11 @@ All in `twinflow.flow`, each taking `policy` as a preset name or a full policy:
   `react` says so in its reason.
   `source.method` names the stages that placed the drum, such as `daily/drum:atcs->beam/edd`, or
   `daily/drum:atcs/edd` when the beam stage found nothing better. The issues show why another drum
-  solver was refused.
+  solver was refused. The rest of the plan keeps the order at the drum, not its times, so the drum may
+  wait for the next job in that order. When no plan can keep the order, the plan holds the starts
+  instead, and the soft issue `drum_starts_held` says so.
+- A second plan keeps every step in the frozen window. When a frozen or locked step cannot start at
+  its time any more, the plan is refused with `no_feasible_slot`, and the message names the step.
 - `plan`, `react` and `what_if` take `overrides`, a planner's own orders such as an expedite. They
   go to the engine unchanged. `react` uses them only when the events call for a new plan.
   A lock frees only its own step from the frozen window. Later frozen steps keep their place, so a

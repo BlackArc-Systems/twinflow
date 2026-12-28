@@ -8,12 +8,18 @@ already applied):
    material can arrive when every other machine is free. Its tail is the time from its end to
    the end of each job it feeds, as an operation on a machine of its own, so every objective
    and due date keeps its meaning. Two drum operations on one route keep the time between them
-   as a lag. These are estimates: the fastest option of each other operation, stretched by the
-   closed time of its machine's calendar, without setups, and a transfer lot between other
-   operations counts as the whole lot.
-2. The whole problem with each drum operation pinned to its machine and to an earliest start.
-   A pin's own latest start stays; no other latest start is added, so the rest of the route may
-   still push the drum later.
+   as a lag. These are estimates, without setups, from the fastest option of each other
+   operation. A head walks the real calendars of machines and crews, because its start is
+   known. The start of a lag or a tail is not: a lag is the working time alone, and a tail is
+   stretched by the closed time of its machine's calendar. So a head or a lag is never longer
+   than the real time, and the drum does not stand idle for it or lose a frozen start to it. A
+   transfer lot between other operations counts as the whole lot in a lag or a tail.
+2. The whole problem with each drum operation on its machine, behind the one before it there.
+   The order is held and not the times: the drum step does not know when jobs that share an
+   earlier machine really arrive, and a held start would leave the gap open. The rest of the
+   route may still push the drum later. A pin of the request keeps its own window. When no plan
+   keeps the order, for example with maximum lags, each drum operation is held at its earliest
+   start instead, and the issue `drum_starts_held` says so.
 
 An operation already running or pinned to a machine belongs to the drum exactly when that
 machine is one of the center's. The plans are verified and measured on the original request.
@@ -25,6 +31,7 @@ import math
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from itertools import pairwise
 
 from twinflow.scheduling.kernel.index import Calendar, OpData, OpOption, ProblemIndex
 from twinflow.scheduling.kernel.stats import KLookup
@@ -51,7 +58,14 @@ from twinflow.scheduling.objectives import rank
 from twinflow.scheduling.portfolio.pareto import menu
 from twinflow.scheduling.portfolio.runner import MIN_STAGE_SECONDS, solve_portfolio
 from twinflow.scheduling.solver import Prepared, check_solved, prepare
-from twinflow.scheduling.timeline import Placed, material_gate
+from twinflow.scheduling.timeline import (
+    Gate,
+    Placed,
+    SlotRequest,
+    effective_calendar,
+    first_slot,
+    material_gate,
+)
 
 DRUM_SHARE = 0.3
 """Share of the budget the drum step may use."""
@@ -89,6 +103,16 @@ def solve_with_drum(
     issue = _argument_issue(problem, center_id, drum_share)
     if issue is not None:
         return _refused(request, (issue,), started)
+
+    def rest(held: Problem) -> PortfolioResult:
+        return solve_portfolio(
+            _step_request(request, held, None),
+            budget_seconds=max(budget - (time.monotonic() - started), MIN_STAGE_SECONDS),
+            seed=seed,
+            pipelines=rest_pipelines,
+            k_lookup=k_lookup,
+        )
+
     drum = _Drum.of(problem, center_id)
     issues: tuple[ScheduleIssue, ...] = ()
     drum_pipeline: str | None = None
@@ -111,14 +135,16 @@ def solve_with_drum(
             failed = _issue("drum_not_scheduled", "drum", message)
             return _refused(request, (*issues, failed), started)
         drum_pipeline = "->".join(chosen.pipeline) or chosen.schedule.solver
-        problem = _held(problem, drum, {a.operation_id: a for a in chosen.schedule.assignments})
-    result = solve_portfolio(
-        _step_request(request, problem, None),
-        budget_seconds=max(budget - (time.monotonic() - started), MIN_STAGE_SECONDS),
-        seed=seed,
-        pipelines=rest_pipelines,
-        k_lookup=k_lookup,
-    )
+        placed = {a.operation_id: a for a in chosen.schedule.assignments}
+        result = rest(_held(problem, drum, placed))
+        if result.recommended is None:
+            second = rest(_held(problem, drum, placed, starts=True))
+            if second.recommended is not None:
+                message = f"no plan keeps the order at {center_id}; its starts were held instead"
+                issues = (*issues, _issue("drum_starts_held", "drum", message[:MAX_TEXT_LENGTH]))
+                result = second
+    else:
+        result = rest(problem)
     checked = _checked_on_original(prepared, result, issues, started)
     return checked.model_copy(update={"drum_pipeline": drum_pipeline})
 
@@ -208,23 +234,19 @@ def _route(index: ProblemIndex, drum: frozenset[str]) -> _Route:
     on_drum = [op.id in drum for op in index.ops]
     order = _topological(index)
     slowdown = {m.id: _slowdown(m.calendar) for m in index.machines}
-    fastest = [min(op.options, key=lambda o: o.run * slowdown[o.machine_id]) for op in index.ops]
-    durations = [
-        _duration(op, option, slowdown[option.machine_id])
-        for op, option in zip(index.ops, fastest, strict=True)
+    working = [min(_duration(op, option, 1.0) for option in op.options) for op in index.ops]
+    stretched = [
+        min(_duration(op, option, slowdown[option.machine_id]) for option in op.options)
+        for op in index.ops
     ]
     ready: dict[int, float] = {}
     between: dict[int, dict[int, float]] = {}
     placed: dict[int, Placed] = {}
     passed: dict[int, dict[int, float]] = {}
     for p in order:
-        op, option = index.ops[p], fastest[p]
+        op = index.ops[p]
         gate = material_gate(op.release, ((lk, placed[lk.pred_pos]) for lk in op.predecessors))
-        start = max(gate.ready, _machine_floor(index, op, option))
-        factor = slowdown[option.machine_id]
-        placed[p] = Placed(
-            start, start + durations[p], option.fixed_seconds * factor, option.unit_seconds * factor
-        )
+        placed[p] = min((_alone(index, op, o, gate) for o in op.options), key=lambda at: at.end)
         through: dict[int, float] = {}
         for link in op.predecessors:
             if on_drum[p] and on_drum[link.pred_pos]:
@@ -236,8 +258,32 @@ def _route(index: ProblemIndex, drum: frozenset[str]) -> _Route:
             between[p] = through
             passed[p] = {p: 0.0}
         else:
-            passed[p] = {source: lag + durations[p] for source, lag in through.items()}
-    return _Route(ready, between, _tails(index, order, on_drum, durations))
+            passed[p] = {source: lag + working[p] for source, lag in through.items()}
+    return _Route(ready, between, _tails(index, order, on_drum, stretched))
+
+
+def _alone(index: ProblemIndex, op: OpData, option: OpOption, gate: Gate) -> Placed:
+    """`op` at its earliest on `option`, by the calendars of the machine and the crews."""
+    floor = _machine_floor(index, op, option)
+    if op.in_progress is not None:
+        end = floor + _duration(op, option, 1.0)
+        return Placed(floor, end, option.fixed_seconds, option.unit_seconds)
+    machine = index.machines[index.machine_pos[option.machine_id]]
+    crews = (index.pools[need.pool_id].calendar for need in op.operator_needs)
+    request = SlotRequest(
+        op_id=op.id,
+        run_seconds=option.run,
+        earliest_start=floor,
+        gate_ready=gate.ready,
+        quantity=op.quantity,
+        calendar=effective_calendar(machine.calendar, crews),
+        shift_crossing=op.shift_crossing,
+    )
+    slot = first_slot(request)
+    if slot is None:  # no open time is left: the second step refuses the operation by name
+        start = max(floor, gate.ready)
+        return Placed(start, start + option.run, option.fixed_seconds, option.unit_seconds)
+    return Placed(slot.setup_end, slot.end, option.fixed_seconds, option.unit_seconds)
 
 
 def _tails(
@@ -378,22 +424,61 @@ def _drum_operation(
 # --- step 2: hold the drum -------------------------------------------------------------------
 
 
-def _held(problem: Problem, drum: _Drum, placed: dict[str, Assignment]) -> Problem:
-    """`problem` with each waiting drum operation pinned to its machine and earliest start."""
+def _held(
+    problem: Problem, drum: _Drum, placed: dict[str, Assignment], *, starts: bool = False
+) -> Problem:
+    """`problem` with each waiting drum operation on its machine, behind the one before it there.
+
+    An operation with a latest start of its own (a lock or the frozen zone) keeps that window
+    and stands outside the order: the others go around it. With `starts` each operation is held
+    at its earliest start instead of in the order.
+    """
+    before = {} if starts else _before_on_drum(ProblemIndex.build(problem), drum, placed)
 
     def held(op: Operation) -> Operation:
         if op.id not in drum.op_ids or op.status.state == "in_progress":
             return op
-        latest = op.pin.latest_start if op.pin is not None else None
         spot = placed[op.id]
-        pin = Pin(machine_id=spot.machine_id, earliest_start=spot.start, latest_start=latest)
-        return op.model_copy(update={"pin": pin})
+        pin = (op.pin or Pin(machine_id=spot.machine_id)).model_copy(
+            update={"machine_id": spot.machine_id}
+            | ({"earliest_start": spot.start} if starts else {})
+        )
+        known = {link.operation_id for link in op.predecessors}
+        order = (Precedence(operation_id=b) for b in before.get(op.id, ()) if b not in known)
+        return op.model_copy(update={"pin": pin, "predecessors": (*op.predecessors, *order)})
 
     jobs = tuple(
         job.model_copy(update={"operations": tuple(held(op) for op in job.operations)})
         for job in problem.jobs
     )
     return problem.model_copy(update={"jobs": jobs})
+
+
+def _before_on_drum(
+    index: ProblemIndex, drum: _Drum, placed: dict[str, Assignment]
+) -> dict[str, tuple[str, ...]]:
+    """Per drum operation, the operation or the whole batch just before it on its machine."""
+    route_order = {index.op_ids[p]: place for place, p in enumerate(_topological(index))}
+    free = [
+        placed[op.id]
+        for op in index.ops
+        if op.id in drum.op_ids and (op.pin is None or op.pin.latest_start is None)
+    ]
+    # Equal times are possible without run time: the route then decides, so no circle can form.
+    free.sort(key=lambda a: (a.start, a.end, route_order[a.operation_id]))
+    groups: dict[str, list[tuple[str | None, list[str]]]] = {}
+    for a in free:
+        on_machine = groups.setdefault(a.machine_id, [])
+        if a.batch_id is not None and on_machine and on_machine[-1][0] == a.batch_id:
+            on_machine[-1][1].append(a.operation_id)
+        else:
+            on_machine.append((a.batch_id, [a.operation_id]))
+    return {
+        op_id: tuple(earlier)
+        for on_machine in groups.values()
+        for (_, earlier), (_, later) in pairwise(on_machine)
+        for op_id in later
+    }
 
 
 # --- result ----------------------------------------------------------------------------------

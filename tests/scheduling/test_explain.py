@@ -111,6 +111,36 @@ def test_machine_busy_names_the_op_that_held_it() -> None:
     assert (wait.cause, wait.seconds, wait.operation_id) == ("machine_busy", 20, "B-1")
 
 
+def test_a_busy_machine_does_not_count_while_the_material_is_not_there() -> None:
+    # B holds M1 until 20 and the material of A comes at 30: the machine cost A nothing.
+    late_material = op("A-1", {"M1": 10}, ready_time=30)
+    rows: list[Row] = [("B-1", "M1", 0, 0, 20), ("A-1", "M1", 30, 30, 40)]
+    case = _case([_job("A", late_material), _job("B", op("B-1", {"M1": 20}))], rows)
+    assert _waits(late_facts(*case, "A").chain[0]) == [("release", 30)]
+
+
+def test_a_busy_machine_counts_from_the_moment_the_material_is_there() -> None:
+    late_material = op("A-1", {"M1": 10}, ready_time=12)
+    rows: list[Row] = [("B-1", "M1", 0, 0, 20), ("A-1", "M1", 20, 20, 30)]
+    case = _case([_job("A", late_material), _job("B", op("B-1", {"M1": 20}))], rows)
+    assert _waits(late_facts(*case, "A").chain[0]) == [("release", 12), ("machine_busy", 8)]
+
+
+def test_a_busy_machine_does_not_count_while_the_job_is_at_a_vendor() -> None:
+    # A-1 ends 10 and the vendor keeps it until 60; B leaves M2 at 50
+    ops = (
+        op("A-1", {"M1": 10}),
+        op("A-2", {"M2": 10}, after=[{"operation_id": "A-1", "min_lag": 50}]),
+    )
+    rows: list[Row] = [
+        ("A-1", "M1", 0, 0, 10),
+        ("B-1", "M2", 0, 0, 50),
+        ("A-2", "M2", 60, 60, 70),
+    ]
+    case = _case([_job("A", *ops), _job("B", op("B-1", {"M2": 50}))], rows)
+    assert _waits(late_facts(*case, "A").chain[0]) == [("predecessor", 50)]
+
+
 def test_machine_not_free_yet_is_machine_busy_without_an_op() -> None:
     machines = [machine("M1", state={"available_from": 12})]
     case = _case([_job("A", op("A-1", {"M1": 10}))], [("A-1", "M1", 12, 12, 22)], machines)

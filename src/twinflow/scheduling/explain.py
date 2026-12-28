@@ -8,7 +8,9 @@ chose an order is the caller's job.
 the predecessor that was ready last. A link splits the time from `waiting_from` to `start`
 into `Wait`s that touch and add up exactly. `waiting_from` is when the predecessor finished
 (its transfer lot, with overlap), or `now` for an operation without an open predecessor.
-Each known lower bound on the start takes the time from the bound before it up to itself:
+Each known lower bound on the start takes the time from the bound before it up to itself. The
+job's own bounds come first: a busy machine costs nothing while the job or its material is not
+there, so it takes only the time after them.
 
 - `predecessor`: the link's minimum lag (outside processing time sits there) and the
   transfer-lot rule;
@@ -90,6 +92,9 @@ LateCauseName: TypeAlias = Literal[
     "pin",
     "unexplained",
 ]
+
+JOB_BOUNDS: frozenset[WaitCause] = frozenset({"predecessor", "release"})
+"""Bounds of the job itself: until them it could not start on any machine."""
 
 TOLERANCE = 1e-6
 """Seconds below which two times are the same (the verifier's tolerance)."""
@@ -562,10 +567,13 @@ def _job_link(
 
 
 def _bound_waits(bounds: Sequence[_Bound], since: float, start: float) -> list[Wait]:
-    """The time from `since` split over the bounds in time order; ties go to the first listed."""
+    """The time from `since` split over the bounds: first the job's own, then machine and pin.
+
+    Each group goes in time order; ties go to the first listed.
+    """
     waits: list[Wait] = []
     reached = since
-    for bound in sorted(bounds, key=lambda b: b.earliest):
+    for bound in sorted(bounds, key=lambda b: (b.cause not in JOB_BOUNDS, b.earliest)):
         until = min(bound.earliest, start)
         if until <= reached + TOLERANCE:
             continue

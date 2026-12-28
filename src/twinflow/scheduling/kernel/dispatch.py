@@ -562,7 +562,8 @@ class DispatchState:
         )
         slot = self._timelines[m].find_slot(request, check)
         if slot is None:
-            return request, unplaceable_issue(op.id, check.missed_max_lag)
+            kept = op.pin is not None and op.pin.latest_start is not None
+            return request, unplaceable_issue(op.id, check.missed_max_lag, kept_start=kept)
         return request, slot
 
     def plan(self) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:

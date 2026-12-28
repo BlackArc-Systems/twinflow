@@ -83,6 +83,14 @@ def test_material_names_the_purchase_order_that_completes_it() -> None:
     assert _chain(shop) == [("material", "PO-8", "12.000")]
 
 
+def test_late_material_is_the_cause_also_when_another_order_had_the_machine() -> None:
+    # WO-2 has the press for 6 h; the steel of WO-1 comes 12 h from now
+    steel = _with_steel(_purchase("PO-7", "2026-10-06", 5.0))
+    other = snapshot(order("WO-2", TODAY, step("10", 6))).production_orders
+    shop = steel.model_copy(update={"production_orders": (*steel.production_orders, *other)})
+    assert _chain(shop) == [("material", "PO-7", "12.000")]
+
+
 def test_a_release_date_is_not_called_material() -> None:
     shop = snapshot(order("WO-1", TODAY, step("10", 4), release_date="2026-10-06"))
     assert _chain(shop) == [("release", "WO-1", "12.000")]

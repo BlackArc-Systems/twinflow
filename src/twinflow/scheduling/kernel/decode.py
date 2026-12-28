@@ -50,6 +50,7 @@ from twinflow.scheduling.timeline import (
     SlotRequest,
     effective_calendar,
     hold_operators,
+    kept_start_message,
     material_gate,
     operator_retry,
 )
@@ -304,7 +305,8 @@ class _Decoder:
         )
         slot = self._timelines[option.machine_id].find_slot(request, check)
         if slot is None:
-            return unplaceable_issue(op.id, check.missed_max_lag)
+            kept = pin is not None and pin.latest_start is not None
+            return unplaceable_issue(op.id, check.missed_max_lag, kept_start=kept)
         issue = self._horizon_issue(op.id, slot)
         if issue is None:
             self._commit(p, request, slot)
@@ -374,10 +376,17 @@ def machine_timeline(machine: MachineData, index: ProblemIndex) -> MachineTimeli
     )
 
 
-def unplaceable_issue(op_id: str, missed_max_lag: bool) -> ScheduleIssue:
-    """`max_lag_unmet` when a max lag closed the window, else `no_feasible_slot`."""
+def unplaceable_issue(
+    op_id: str, missed_max_lag: bool, *, kept_start: bool = False
+) -> ScheduleIssue:
+    """`max_lag_unmet` when a max lag closed the window, else `no_feasible_slot`.
+
+    `kept_start`: a pin (a lock or the frozen zone) holds the op at a latest start.
+    """
     if missed_max_lag:
         message = f"{op_id}: no slot after its machine predecessor meets its max_lag"
         return _issue("max_lag_unmet", op_id, message)
+    if kept_start:
+        return _issue("no_feasible_slot", op_id, kept_start_message(op_id))
     message = f"{op_id}: no slot after its machine predecessor within calendars, pins, operators"
     return _issue("no_feasible_slot", op_id, message)

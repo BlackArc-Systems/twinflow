@@ -26,6 +26,8 @@ from twinflow.scheduling.verifier import verify
 TARDINESS = {"mode": "lexicographic", "levels": [{"kind": "weighted_tardiness"}]}
 PROPERTY_SEEDS = range(40)
 MIN_PROPERTY_PLANS = 25
+SEED_WITHOUT_THE_ORDER = 440
+"""A maximum lag that no plan meets behind the job before it at the drum."""
 
 
 def _drum(op_id: str, run: float = 5.0, **fields: Any) -> dict[str, Any]:
@@ -175,6 +177,97 @@ def test_a_center_without_open_work_plans_the_rest_alone() -> None:
     request = _hand_request()
     result = solve_with_drum(request, "EMPTY", drum_pipelines=("ms",), rest_pipelines=("edd",))
     assert _starts(result) == _starts(solve_portfolio(request, pipelines=("edd",)))
+
+
+# --- closed hours ----------------------------------------------------------------------------
+
+SHIFTS = [(24.0 * day + 6, 24.0 * day + 14) for day in range(5)]
+"""Open 06 to 14 on five days, in hours. Over all days that is 2.6 clock hours for one open one."""
+
+
+def _shift_request(*jobs: dict[str, Any], now: float = 5.5, **fields: Any) -> SolveRequest:
+    return _request(
+        jobs,
+        now=now,
+        machines=[
+            machine("D1", center="D", calendar_id="C"),
+            machine("F1", center="F", calendar_id="C"),
+        ],
+        calendars=[{"id": "C", "intervals": SHIFTS}],
+        **fields,
+    )
+
+
+def _saw_then_drum(**drum: Any) -> dict[str, Any]:
+    first = _rest("X-1", 1.0, shift_crossing="pause")
+    return _job("X", 99.0, first, _drum("X-2", 4.0, after=["X-1"], shift_crossing="pause", **drum))
+
+
+@pytest.mark.parametrize("now", [5.5, 5.75])
+def test_the_drum_starts_when_the_step_before_it_really_ends(now: float) -> None:
+    # The first step runs 06 to 07 for any `now` before the shift opens.
+    assert _starts(_run(_shift_request(_saw_then_drum(), now=now))) == {"X-1": 6.0, "X-2": 7.0}
+
+
+def test_a_step_before_the_drum_waits_for_the_next_day_when_the_shift_ends() -> None:
+    # 1 hour is left on day 0 and the step takes 2: with `pause` it ends on day 1 at 07.
+    first = _rest("X-1", 2.0, shift_crossing="pause")
+    job = _job("X", 99.0, first, _drum("X-2", 1.0, after=["X-1"]))
+    assert _starts(_run(_shift_request(job, now=13.0))) == {"X-1": 13.0, "X-2": 31.0}
+    # with `forbid` it starts on day 1 and ends at 08.
+    job["operations"][0]["shift_crossing"] = "forbid"
+    assert _starts(_run(_shift_request(job, now=13.0))) == {"X-1": 30.0, "X-2": 32.0}
+
+
+def test_a_step_between_two_visits_to_the_drum_leaves_no_gap_at_the_drum() -> None:
+    steps = (
+        _drum("X-1", 2.0),
+        _rest("X-2", 1.0, after=["X-1"]),
+        _drum("X-3", 2.0, after=["X-2"]),
+    )
+    result = _run(_shift_request(_job("X", 99.0, *steps)))
+    assert _starts(result) == {"X-1": 6.0, "X-2": 8.0, "X-3": 9.0}
+
+
+def test_jobs_that_share_the_machine_before_the_drum_leave_no_gap() -> None:
+    """Alone, both reach the drum at 07. B is due first, so it goes first there.
+
+    `baseline` runs A before B on F1, so B is at the drum at 08. With held starts A would keep
+    11, B would not fit before it, and the drum would stand idle from 07 to 11.
+    """
+
+    def job(number: str, due: float) -> dict[str, Any]:
+        first = _rest(f"{number}-1", 1.0)
+        return _job(number, due, first, _drum(f"{number}-2", 4.0, after=[f"{number}-1"]))
+
+    request = _request([job("A", 60.0), job("B", 50.0)], now=6.0)
+    result = _run(request, "edd", "baseline")
+    assert _starts(result) == {"A-1": 6.0, "B-1": 7.0, "B-2": 8.0, "A-2": 12.0}
+
+
+def test_a_plan_that_cannot_keep_the_order_holds_the_starts_and_says_so() -> None:
+    request = random_request(SEED_WITHOUT_THE_ORDER)
+    center = request.problem.work_centers[0].id
+    result = solve_with_drum(
+        request, center, drum_pipelines=("edd",), rest_pipelines=("fifo",), budget_seconds=5.0
+    )
+    assert _recommended(result).verified
+    assert "drum_starts_held" in {issue.code for issue in result.issues}
+
+
+def test_a_crew_that_starts_later_holds_the_step_before_the_drum() -> None:
+    job = _saw_then_drum()
+    job["operations"][0]["operator_needs"] = [{"pool_id": "CREW", "quantity": 1, "phase": "both"}]
+    crew = {"id": "CREW", "size": 1, "calendar_id": "LATE"}
+    calendars = [
+        {"id": "C", "intervals": SHIFTS},
+        {"id": "LATE", "intervals": [(11.0, 14.0), (30.0, 38.0)]},
+    ]
+    request = _shift_request(job, _job("Y", 100.0, _drum("Y-1", 2.0, ready_time=9.5)), now=8.0)
+    problem = request.problem.model_dump() | {"operator_pools": [crew], "calendars": calendars}
+    held = request_from(problem, profile={"objective": TARDINESS})
+    # X is due first, but its material is at the drum at 12 only, so Y goes before it.
+    assert _starts(_run(held, "edd")) == {"X-1": 11.0, "X-2": 12.0, "Y-1": 9.5}
 
 
 # --- refusals --------------------------------------------------------------------------------
