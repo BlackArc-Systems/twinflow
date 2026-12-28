@@ -71,6 +71,8 @@ def test_edit_is_semantically_validated_and_branch_is_copy_isolated() -> None:
 def test_all_runnable_example_pairs_import() -> None:
     for model_path in sorted(Path("examples").glob("*/model.yaml")):
         plan_path = model_path.with_name("plan.csv")
+        if not plan_path.exists():  # daily-manna keeps several plans in plans/, so it is no pair.
+            continue
         capsule = import_legacy(model_path, plan_path, as_of="2026-09-12T08:00:00-05:00")
         assert capsule.validate() == []
 
