@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
-from typing import Any, Self
+from typing import Any, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -63,20 +63,31 @@ def what_if(
     overrides: Sequence[Override] = (),
     k_table: BaseModel | None = None,
     seed: int = 0,
+    buffer_ratios: Mapping[str, float] | None = None,
 ) -> WhatIfAnswer:
     """Plan the base and every scenario, each with its own `solvers.what_if`.
 
-    All of them are planned under the same `overrides`.
+    All of them are planned under the same `overrides` and `buffer_ratios`.
     """
     base_choice = resolve(base_policy)
-    _check_names(scenarios)
+    check_names(scenarios, MAX_SCENARIOS)
     policies = [_scenario_policy(base_choice, scenario) for scenario in scenarios]
-    base = run_job(
-        snapshot, base_choice, "what_if", overrides=overrides, k_table=k_table, seed=seed
-    )
+
+    def planned(policy: SchedulingPolicy) -> PlanAnswer:
+        return run_job(
+            snapshot,
+            policy,
+            "what_if",
+            overrides=overrides,
+            k_table=k_table,
+            seed=seed,
+            buffer_ratios=buffer_ratios,
+        )
+
+    base = planned(base_choice)
     results = []
     for scenario, policy in zip(scenarios, policies, strict=True):
-        plan = run_job(snapshot, policy, "what_if", overrides=overrides, k_table=k_table, seed=seed)
+        plan = planned(policy)
         results.append(
             ScenarioResult(
                 name=scenario.name,
@@ -93,9 +104,15 @@ def what_if(
     return WhatIfAnswer(base=base, scenarios=tuple(results), source=source)
 
 
-def _check_names(scenarios: Sequence[Scenario]) -> None:
-    if len(scenarios) > MAX_SCENARIOS:
-        message = f"{len(scenarios)} scenarios; at most {MAX_SCENARIOS} in one call"
+class _Named(Protocol):
+    @property
+    def name(self) -> str: ...
+
+
+def check_names(scenarios: Sequence[_Named], most: int) -> None:
+    """At most `most` scenarios or options in one call, each with its own name."""
+    if len(scenarios) > most:
+        message = f"{len(scenarios)} scenarios; at most {most} in one call"
         raise PolicyError("too_many_scenarios", message)
     if len({scenario.name for scenario in scenarios}) != len(scenarios):
         raise PolicyError("duplicate_scenario", "every scenario needs its own name")
@@ -120,13 +137,15 @@ def _scenario_policy(base: SchedulingPolicy, scenario: Scenario) -> SchedulingPo
 
 
 def _what_if_reads(policy: SchedulingPolicy) -> tuple[Any, ...]:
-    """Everything a what-if plan takes from a policy; the drum settings count only with a drum."""
+    """Everything a what-if plan takes from a policy; the drum settings count only with a drum,
+    and the buffer only when the plan holds orders."""
     solvers, center = policy.solvers, policy.constraints.drum_center
     return (
         to_profile(policy, "what_if"),
         policy.constraints.max_family_campaign,
         solvers.learning,
         (center, solvers.drum, solvers.drum_share) if center is not None else None,
+        policy.flow_control if policy.gates_release else None,
     )
 
 

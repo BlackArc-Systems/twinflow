@@ -6,7 +6,7 @@ For the builder of T-558. The Drumbeat SDD fixes the behavior. This file fixes w
 
 | Setting | Values | Default |
 |---|---|---|
-| `release_rule` | `ReleaseRule`: `at_order`, `buffer_gate` | `at_order` |
+| `release_rule` | `ReleaseRule`: `at_order`, `buffer_gate`, `rope` | `at_order` |
 | `loading` | `Loading`: `forward`, `backward_then_forward` | `forward` |
 | `buffer_ratio` | above 0, up to 100 | None |
 | `shipping_buffer_hours` | above 0, up to 8784, in working hours | None |
@@ -14,7 +14,7 @@ For the builder of T-558. The Drumbeat SDD fixes the behavior. This file fixes w
 - `ReleaseRule` and `Loading` are `Literal` aliases in `flow/policy.py`. `policies` can list them with `get_args`.
 - The section is left out of the document at its default (`exclude_if`), so the default digest stays.
 - Both buffer settings together: `setting_given_twice`. A buffer gate with no buffer is a valid policy.
-- `constraint_buffer_hours` does not exist until T-561 uses it. Until then it is refused as `extra_forbidden`.
+- `constraint_buffer_hours` (above 0, up to 8784, default None) is the buffer in front of the drum. Only `rope` reads it.
 - `loading` is the only way to ask for a backward plan. `latest_finish` (T-552) named in any stage of `solvers.daily`, `drum`, `what_if` or `reschedule` is always refused as `setting_given_twice`, with `loading` set or not, and the text points to `flow_control.loading`.
 - `backward_then_forward` plans the daily and the what-if job with `latest_finish`. Its `rule` is the one dispatch rule of that job's solvers. `baseline` is no rule, so it gives `edd`. Several solvers or a pipeline: `loading_unsupported`.
 - A scenario changes `flow_control.loading`. The section is out of the dump at its default, so `_scenario_policy` must put it back, as it does for `alerts`.

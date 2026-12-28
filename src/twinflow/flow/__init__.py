@@ -26,6 +26,22 @@ from twinflow.flow.policy import (
     policy_ref,
     resolve,
 )
+
+# `flow.promise` is the function too, bound over its module in the same way.
+from twinflow.flow.promise import BusyCenter, PromiseAnswer, promise
+
+# `flow.release` is the function too, bound over its module in the same way.
+from twinflow.flow.release import (
+    BufferLine,
+    BufferStatusAnswer,
+    DispatchAnswer,
+    DispatchLine,
+    ReleaseAnswer,
+    ReleaseLine,
+    buffer_status,
+    dispatch_list,
+    release,
+)
 from twinflow.flow.reschedule import (
     Decision,
     Event,
@@ -38,6 +54,18 @@ from twinflow.flow.reschedule import (
     decide,
     react,
 )
+
+# `flow.rush_options` is the function too, bound over its module in the same way.
+from twinflow.flow.rush_options import (
+    Decline,
+    OvertimeShift,
+    PushOrders,
+    RushAnswer,
+    RushOption,
+    RushOptionResult,
+    ShopFigures,
+    rush_options,
+)
 from twinflow.flow.scenarios import Scenario, ScenarioResult, WhatIfAnswer, what_if
 
 # `flow.sequence` is the function: this import binds it over the module of the same name.
@@ -46,7 +74,13 @@ from twinflow.flow.sequence import NotReady, SequenceAnswer, SequenceRow, sequen
 __all__ = [
     "PRESETS",
     "AlertRecords",
+    "BufferLine",
+    "BufferStatusAnswer",
+    "BusyCenter",
     "Decision",
+    "Decline",
+    "DispatchAnswer",
+    "DispatchLine",
     "Event",
     "Evidence",
     "Explanation",
@@ -56,30 +90,44 @@ __all__ = [
     "MachineDown",
     "MovedOrder",
     "NotReady",
+    "OvertimeShift",
     "Periodic",
     "PlanAnswer",
     "PlanRow",
     "PolicyError",
     "PolicyRef",
+    "PromiseAnswer",
+    "PushOrders",
     "ReactAnswer",
+    "ReleaseAnswer",
+    "ReleaseLine",
     "Rush",
+    "RushAnswer",
+    "RushOption",
+    "RushOptionResult",
     "Scenario",
     "ScenarioResult",
     "SchedulingPolicy",
     "Scrap",
     "SequenceAnswer",
     "SequenceRow",
+    "ShopFigures",
     "Source",
     "StepRef",
     "SwappedVendor",
     "WhatIfAnswer",
     "alert_records",
+    "buffer_status",
     "decide",
+    "dispatch_list",
     "explain_late",
     "plan",
     "policy_ref",
+    "promise",
     "react",
+    "release",
     "resolve",
+    "rush_options",
     "sequence",
     "what_if",
     "why_this_order",

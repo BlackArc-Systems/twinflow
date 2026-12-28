@@ -33,7 +33,7 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 | `constraints` | `overtime`, `alternate_machines`, `alternate_penalty_minutes`, `max_family_campaign`, `outside_vendor_swap` (`never` or `when_faster`), `drum_center`, `queue_time` | overtime, alternates and queue time on, no campaign limit, no swap |
 | `setups` | `family_param` (the setup parameter that names a step's family), `functions` (work center to setup function) | none |
 | `horizon` | `days`, `hard`, `due_at`, `shortage`, `po_grace_hours`, `shift_crossing`, `batch_shift_crossing`, `keep_past_release`, `look_back_days` (0 to 730), `whole_seconds` | the `ErpPolicy` defaults |
-| `flow_control` | `loading` (`forward` or `backward_then_forward`) | `forward` |
+| `flow_control` | `release_rule` (`at_order`, `buffer_gate` or `rope`), `loading` (`forward` or `backward_then_forward`), and one buffer: `buffer_ratio` (up to 100) or `shipping_buffer_hours` (working hours, up to 8784), and `constraint_buffer_hours` in front of the drum, for the rope | `at_order`, `forward`, no buffer |
 | `alerts` | `stock` (`low_cover_days`, `high_cover_days`, `long_check_days`, `touchy_spread`, `late_gain_share`, `more_stock_ratio`, `runs_short_share`, `end_stock_ratio`), `run_report` (`late_chance`, `risk_chance`, `choke_busy`, `next_busy`, `many_late_on_time`, `small_gain`), `forecast` (`late_chance`, `risk_chance`, `many_late_share`) | every limit unset; see "Report limits" |
 
 - `policy_ref(policy)` gives `{id, version, digest}`. The digest is SHA-256 of the canonical JSON.
@@ -43,6 +43,10 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
   on shops with shift pauses yet. There it is refused, `atcs->beam` places the drum, and the answer
   names the drum solver used and shows the refusal. In a trial on 4 made-up shops a drum plan was
   not always better than plain `edd` (`tests/flow/drum_trial.py` repeats it).
+- `protected_flow` releases work with `buffer_gate` and the default solvers. It has no buffer, so each
+  site sets its own ratio or hours; without one the answers refuse by name (`buffer_ratio_missing`).
+  The ratio decides the result: in the benchmark (`tests/flow/bench_job_shop.py`) ratio 1 gave 12% on
+  time and ratio 8 gave 100% on the three tuning shops. Those numbers are only for the made-up shops.
 - `resolve(name_or_policy)` returns a policy or a named error.
 - `to_profile(policy, job, *, revising)` in `flow/compile.py` copies settings into the engine's
   `PlanningProfile`. It copies and converts units. It computes nothing else.
@@ -68,6 +72,32 @@ Status: accepted. Decided by the product owner. This page is the contract for `t
 - `horizon.keep_past_release = true` lets `fifo` read the true release dates. Today every past date
   counts as now. An open order without a release date is then refused (`no_release_date`).
 - `horizon.whole_seconds = true` rounds each duration up to a whole second.
+
+## Buffers and the release gate
+
+- The buffer of an order is time before its due date: the work time of its whole route times a ratio,
+  or fixed hours. The order's own ratio (`buffer_ratios`) comes first, then `buffer_ratio`, then
+  `shipping_buffer_hours`. There is no built-in ratio. The two settings together are refused.
+- The release date is the latest start that still meets the due date, less the buffer.
+- `flow_control.release_rule = "buffer_gate"`: `plan`, `react` and `what_if` start no `planned` order
+  before its release date. They never hold a rush order, or an order with a running step, a step locked
+  at a start or a step in the frozen window. An order without a ratio, without a due date, or due after
+  the calendars end is planned without the gate, and a soft issue names it.
+- `flow_control.release_rule = "rope"` ties release to `constraints.drum_center`, which it needs. The
+  first plan has no gate and shows when each order is at the drum. The release date is that start, less
+  the work in front of it, less the buffer. The second plan holds the orders until their dates. So a plan
+  under the rope takes two solver budgets. Exceptions are those of the buffer gate.
+- An order at the drum takes its own ratio, then `constraint_buffer_hours`, then the other buffer. It
+  needs no due date. An order that does not visit the drum follows its due date, and takes
+  `constraint_buffer_hours` only when the policy has no other buffer. An order on hold is not in the
+  plan, so its date follows the due date too.
+- `buffer_status` and `dispatch_list` show the shipping buffer, so they do not read
+  `constraint_buffer_hours`.
+- A gated plan leaves the standard queue time out, because the buffer already covers waiting.
+- `at_order` asks for a buffer too, although its rule does not use one: a release answer without a
+  buffer cannot show what is at risk.
+- Known limit: with a vendor step beside the last plant step, the plan takes the vendor time off the due
+  date of the whole order, and the release date does not. The two can disagree there.
 
 ## Report limits
 
@@ -96,10 +126,17 @@ records of `twinflow.alerts`, ready to pass to the reports.
 | `SchedulingProfile.expedite_class` | overrides | Tier an expedite override gives. 4 today. |
 | `reschedule` params `max_degradation`, `warm_rule` | reactive | Today's constants become params with the same defaults. |
 | `solve_with_drum(request, center_id, drum_pipelines, rest_pipelines, ...)` | `scheduling/drum.py` | Schedule the drum first, hold its machines and earliest starts, then plan the rest. Verified on the original problem. |
+| `plan_figures(problem, schedule, center)` | `scheduling/figures.py` | Late jobs, on-time share, overtime worked and hours at one center, to compare two plans. |
 | `churn_percent(previous, schedule, tolerance)` | `scheduling/stability.py` | Share of still-open operations of the previous plan that moved. |
 | `late_facts(...)`, `order_facts(...)` | `scheduling/explain.py` | Why a job is late, and why one operation ran before another, as facts with ids and seconds. `late_jobs` lists the late ones. |
 | `late_causes(problem, facts, delays)` | `scheduling/explain.py` | The same waits by record: the job ahead, the machine, the purchase order, the vendor or the center. `delays` gives the parts of a release or a lag that the problem holds only as a sum. |
 | `buffer_status(job, settings, at)` | `scheduling/flow_control/buffers.py` | Buffer size, share used, zone and threat level of one order. There is no built-in ratio. |
+| `release_date(job, settings, at)` | `scheduling/flow_control/buffers.py` | The latest start of the path that rules, less the buffer. |
+| `rope_date(job, slots, settings, at)`, `drum_slots(...)` | `scheduling/flow_control/rope.py` | The release date of an order from its planned drum steps. |
+| `promise_date(...)`, `drum_lanes(...)`, `center_loads(...)` | `scheduling/flow_control/promise.py`, `relax.py` | The first gap at the drum for a new job, and the centers over 85 percent load. |
+| `release_rows(...)`, `dispatch_rows(...)`, `worst_first(...)` | `scheduling/flow_control/` | Release, hold or blocked with one reason; the rank at a center; the orders by share of buffer used. |
+| `flow_orders(...)`, `release_gate(...)`, `hold_until(...)` | `erp/flow_jobs.py`, `erp/release_gate.py` | Orders as buffer records, and the release dates written into a request. |
+| `quote_route(...)`, `missing_material(...)` | `erp/quotes.py` | A standard routing and a quantity as a job, and the material that open orders leave uncovered. |
 | `readiness_report(steps, actuals, finished)` | `scheduling/flow_control/readiness.py` | Data checks, a grade A, B or C, and a suggested buffer ratio. |
 | `latest_finish` with params `rule`, `id_order` | `scheduling/algorithms/latest_finish.py` | Plans each step as late as the due date allows, and moves an order forward when that is in the past. |
 | `id_order` param: `text`, `number` | dispatch solvers | How the last tie reads ids. |
@@ -135,8 +172,33 @@ All in `twinflow.flow`, each taking `policy` as a preset name or a full policy:
   (`critical_ratio`, `edd`, `fifo` or `spt`), and in `not_ready` each step that cannot start with the
   reason. It uses the rule given here, not the solvers of the policy. Ties go by order number, read as
   a number. Queue time never hides a step.
+- `release(snapshot, policy, horizon_days, buffer_ratios)`: the `planned` and `on_hold` orders in
+  `release`, `hold` and `blocked`, each with one reason, and the missing item when material blocks it.
+  Under the rope it makes the first plan of `plan`, so give it the same `previous_plan`, `overrides`,
+  `k_table` and `seed`.
+- `promise(snapshot, quantity, policy, item, routing, buffer_ratio, ...)`: the date for a new part. It
+  plans the shop, takes the first gap at the drum, and adds half of the buffer after the last step. Every
+  other center counts as free: `busy_centers` names those on the route over 85 percent load. Soft issues
+  name material that is short or late (`material_short`, `material_late`) and steps that may not pause
+  (`promise_can_be_early`). They do not change the date. A part
+  without a bill of material gets a soft `material_not_checked`.
+- `horizon_days` below 0 and `top_n` below 1 are refused by name.
+- `buffer_status(snapshot, policy, orders, buffer_ratios)`: zone and share of buffer used of each order
+  on the floor, worst first.
+- `dispatch_list(snapshot, center, policy, top_n, buffer_ratios)`: what to run next at one center, the
+  order most at risk first. Missing material is shown and never changes the rank.
+- These three refuse an order without a ratio when the policy has no buffer (`buffer_ratio_missing`).
+  Under `buffer_gate`, `release` needs none for a rush order.
+- `buffer_ratios` maps an order to its own ratio. `plan`, `react` and `what_if` take it too. It is part
+  of the `run_id` only when it is given.
 - `what_if(snapshot, policy, scenarios)`: a scenario is a named alternate policy. The answer
   compares each one with the base plan.
+- `rush_options(snapshot, rush, options, policy, constraint_center=...)`: up to three ways to take a
+  rush order that is already in the snapshot: `OvertimeShift` (one more shift at a center),
+  `PushOrders` (other orders start no earlier than a given time) and `Decline`. The base is the shop
+  without the rush order. Each option gives its plan, the orders that turn late, and the difference in
+  late jobs, on-time percent, overtime hours and constraint hours. Overtime is time worked, not the
+  whole shift. `overtime_pay_hours` times an hourly wage is its cost. Nothing is saved.
 - `explain_late(answer, order, policy)` and `why_this_order(answer, first, second, policy)`. They
   refuse a policy other than the plan's own, and need `answer.evidence`. The JSON leaves the
   evidence out, so a caller that stores plans stores it too and puts it back before asking.

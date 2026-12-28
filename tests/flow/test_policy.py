@@ -22,7 +22,7 @@ def _refusal(**sections: Any) -> str:
 
 
 def test_each_preset_is_named_by_its_policy_id() -> None:
-    assert set(PRESETS) == {"default", "due_date_basic", "optimized_drum"}
+    assert set(PRESETS) == {"default", "due_date_basic", "optimized_drum", "protected_flow"}
     assert all(name == policy.id for name, policy in PRESETS.items())
 
 

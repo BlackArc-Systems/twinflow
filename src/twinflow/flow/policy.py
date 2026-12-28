@@ -56,6 +56,7 @@ SCHEMA_VERSION = "twinflow.policy/1"
 MAX_ENTRIES = 10_000
 MAX_SOLVERS = 64
 MAX_HOURS = 8_784
+MAX_BUFFER_RATIO = 100
 RESCHEDULE = "reschedule"
 RUSH_INSERT = "rush_insert"
 LATEST_FINISH = "latest_finish"
@@ -68,6 +69,7 @@ _ENGINE = SchedulingProfile()
 _ERP = ErpPolicy()
 
 Job = Literal["daily", "what_if", "reschedule"]
+ReleaseRule = Literal["at_order", "buffer_gate", "rope"]
 Loading = Literal["forward", "backward_then_forward"]
 Reaction = Literal["replan", "ignore"]
 RushReaction = Literal["replan", "insert", "ignore"]
@@ -279,11 +281,51 @@ class HorizonSettings(_Settings):
 
 
 class FlowControlSettings(_Settings):
-    """How work is let onto the floor."""
+    """How work is let onto the floor.
 
+    The buffer is time before the due date: `buffer_ratio` times the work time of the route, or
+    a fixed `shipping_buffer_hours` of working time. An order's own ratio wins over both.
+    `constraint_buffer_hours` is the working time in front of the drum, for the rope.
+    """
+
+    release_rule: ReleaseRule = Field(
+        default="at_order", exclude_if=lambda value: value == "at_order"
+    )
+    """`buffer_gate` starts no unreleased order before its latest start less the buffer.
+    `rope` counts back from its planned start at `constraints.drum_center`."""
     loading: Loading = "forward"
     """`backward_then_forward` plans each order as late as its due date allows, and one that
     would have to start in the past forward from now."""
+    buffer_ratio: float | None = Field(
+        default=None,
+        gt=0,
+        le=MAX_BUFFER_RATIO,
+        allow_inf_nan=False,
+        exclude_if=lambda value: value is None,
+    )
+    shipping_buffer_hours: float | None = Field(
+        default=None,
+        gt=0,
+        le=MAX_HOURS,
+        allow_inf_nan=False,
+        exclude_if=lambda value: value is None,
+    )
+    constraint_buffer_hours: float | None = Field(
+        default=None,
+        gt=0,
+        le=MAX_HOURS,
+        allow_inf_nan=False,
+        exclude_if=lambda value: value is None,
+    )
+
+    @model_validator(mode="after")
+    def _one_buffer(self) -> Self:
+        if self.buffer_ratio is not None and self.shipping_buffer_hours is not None:
+            raise PydanticCustomError(
+                "setting_given_twice",
+                "set the buffer with buffer_ratio or with shipping_buffer_hours, not both",
+            )
+        return self
 
 
 NO_FLOW_CONTROL = FlowControlSettings()
@@ -356,6 +398,16 @@ class SchedulingPolicy(_Settings):
     )
 
     @property
+    def gates_release(self) -> bool:
+        """Whether a plan holds unreleased orders until a release date."""
+        return self.flow_control.release_rule != "at_order"
+
+    @property
+    def rope_drum(self) -> str | None:
+        """The drum that release is tied to; None without the rope."""
+        return self.constraints.drum_center if self.flow_control.release_rule == "rope" else None
+
+    @property
     def plans_backward(self) -> bool:
         return self.flow_control.loading == "backward_then_forward"
 
@@ -377,6 +429,11 @@ class SchedulingPolicy(_Settings):
     @model_validator(mode="after")
     def _sections_agree(self) -> Self:
         self._loading_fits()
+        if self.flow_control.release_rule == "rope" and self.constraints.drum_center is None:
+            raise PydanticCustomError(
+                "drum_center_missing",
+                "flow_control.release_rule = rope needs constraints.drum_center",
+            )
         if self.constraints.drum_center is not None and not self.solvers.drum:
             raise PydanticCustomError(
                 "drum_solvers_missing", "constraints.drum_center needs solvers.drum"
@@ -466,10 +523,16 @@ PRESETS: Mapping[str, SchedulingPolicy] = MappingProxyType(
                 daily=("edd",), drum=("ortools", "atcs->beam"), what_if=("atcs->tabu",)
             ),
         ),
+        "protected_flow": SchedulingPolicy(
+            id="protected_flow",
+            version=1,
+            flow_control=FlowControlSettings(release_rule="buffer_gate"),
+        ),
     }
 )
 """Ready-made policies, by id.
 
+`protected_flow` still needs the plant's own buffer: a ratio or fixed hours.
 `optimized_drum` still needs the plant's `constraints.drum_center`. `ortools` cannot plan work
 that pauses at a shift end; there `atcs->beam` places the drum, and the answer says so.
 """

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -118,10 +118,13 @@ def react(
     overrides: Sequence[Override] = (),
     k_table: BaseModel | None = None,
     seed: int = 0,
+    buffer_ratios: Mapping[str, float] | None = None,
 ) -> ReactAnswer:
     """Carry out `decide()` on a snapshot that already holds the new facts.
 
     `overrides` go to the engine unchanged, and only when the events call for a new plan.
+    `buffer_ratios` maps an order to its own buffer ratio. The release gate never holds the
+    order of a rush event.
     """
     chosen = resolve(policy)
     decision = decide(events, chosen)
@@ -156,6 +159,8 @@ def react(
             overrides=overrides,
             k_table=k_table,
             seed=seed,
+            buffer_ratios=buffer_ratios,
+            rushes=[event.order for event in events if isinstance(event, Rush)],
         )
     if plan.evidence is None:
         reason = f"{decision.reason} No plan passed the checks, so the released plan stands."

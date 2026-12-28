@@ -335,14 +335,14 @@ def erp_issues(found: Iterable[ErpIssue]) -> list[Issue]:
     ]
 
 
-def far_due_issue(due: FarDue) -> Issue:
-    """The refusal of an order due after the calendars end, with the setting that would help."""
+def far_due_issue(due: FarDue, severity: Severity = "hard") -> Issue:
+    """An order due after the calendars end, with the setting that would help."""
     if due.horizon_days is None:
         why = f"past the {due.limit_days} day limit of the calendars"
     else:
         why = f"after the calendars end; they reach it with horizon.days = {due.horizon_days}"
     message = f"{due.order} is due {due.day}, {why}"
-    return Issue(code="due_after_calendar", severity="hard", message=message, record=due.order)
+    return Issue(code="due_after_calendar", severity=severity, message=message, record=due.order)
 
 
 def engine_issues(found: Iterable[ScheduleIssue], severity: Severity) -> list[Issue]:

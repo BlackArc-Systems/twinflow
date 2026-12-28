@@ -170,7 +170,8 @@ def _erp(policy: SchedulingPolicy) -> ErpPolicy:
         use_alternates=constraints.alternate_machines,
         vendor_swap=constraints.outside_vendor_swap,
         id_order=policy.solvers.id_order,
-        use_queue_time=constraints.queue_time,
+        # The buffer already covers waiting between steps.
+        use_queue_time=constraints.queue_time and not policy.gates_release,
         keep_past_release=horizon.keep_past_release,
         look_back_days=horizon.look_back_days,
         whole_seconds=horizon.whole_seconds,

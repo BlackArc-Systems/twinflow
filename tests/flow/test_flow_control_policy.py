@@ -39,7 +39,7 @@ def test_no_preset_has_a_built_in_buffer() -> None:
 
 
 def test_the_option_lists_hold_only_what_is_built() -> None:
-    assert get_args(policy_module.ReleaseRule) == ("at_order", "buffer_gate")
+    assert get_args(policy_module.ReleaseRule) == ("at_order", "buffer_gate", "rope")
     assert get_args(policy_module.Loading) == ("forward", "backward_then_forward")
 
 
@@ -53,7 +53,7 @@ def test_each_built_loading_is_accepted(loading: str) -> None:
     assert _policy(loading=loading).flow_control.loading == loading
 
 
-@pytest.mark.parametrize("rule", ["backward_date", "rope", "load_norm", "luck", ""])
+@pytest.mark.parametrize("rule", ["backward_date", "load_norm", "luck", ""])
 def test_a_release_rule_that_is_not_built_is_refused_by_name(rule: str) -> None:
     assert _refusal(release_rule=rule) == ("flow_control.release_rule", "literal_error")
 
@@ -63,14 +63,21 @@ def test_a_loading_that_is_not_built_is_refused_by_name(loading: str) -> None:
     assert _refusal(loading=loading) == ("flow_control.loading", "literal_error")
 
 
-def test_the_constraint_buffer_waits_for_the_drum_plan_and_is_refused_by_name() -> None:
-    refused = _refusal(constraint_buffer_hours=8)
-    assert refused == ("flow_control.constraint_buffer_hours", "extra_forbidden")
+def test_the_constraint_buffer_stays_out_of_the_document_at_its_default() -> None:
+    unset = _policy(release_rule="buffer_gate", constraint_buffer_hours=None)
+    assert "constraint_buffer_hours" not in unset.model_dump(mode="json")["flow_control"]
+    assert policy_ref(unset) == policy_ref(_policy(release_rule="buffer_gate"))
+
+
+@pytest.mark.parametrize("hours", [0, -1])
+def test_a_constraint_buffer_that_is_not_above_zero_is_refused(hours: float) -> None:
+    refused = _refusal(constraint_buffer_hours=hours)
+    assert refused == ("flow_control.constraint_buffer_hours", "greater_than")
 
 
 def test_resolve_names_the_refused_setting() -> None:
     with pytest.raises(PolicyError, match=r"flow_control\.release_rule") as caught:
-        resolve({"id": "shop", "version": 1, "flow_control": {"release_rule": "rope"}})
+        resolve({"id": "shop", "version": 1, "flow_control": {"release_rule": "luck"}})
     assert caught.value.code == "invalid_policy"
 
 
