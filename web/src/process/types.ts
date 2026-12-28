@@ -487,6 +487,7 @@ export interface ForecastJob {
   finish_p50_date: string | null;
   finish_p90_date: string | null;
   late_chance: number | null;
+  status?: "no_due_date" | "not_done" | "late" | "at_risk" | "on_time";
   days_late: DaysLate;
 }
 /**
@@ -494,8 +495,8 @@ export interface ForecastJob {
  * via the `definition` "DaysLate".
  */
 export interface DaysLate {
-  p50: number;
-  p90: number;
+  p50: number | null;
+  p90: number | null;
 }
 /**
  * This interface was referenced by `ProcessResults`'s JSON-Schema

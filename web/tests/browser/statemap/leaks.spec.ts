@@ -1,6 +1,7 @@
+import { screenshotPath } from "../screenshots";
 import { expect, test } from "@playwright/test";
 import type { ViteDevServer } from "vite";
-import { axeViolations, openFixture, startFixtures, WEB } from "../fixtures";
+import { axeViolations, openFixture, startFixtures } from "../fixtures";
 
 let server: ViteDevServer;
 let url: string;
@@ -76,7 +77,7 @@ for (const theme of ["light", "dark"] as const) {
     test(`leaks screenshot ${width} ${theme}`, async ({ page }) => {
       await openFixture(page, url, "statemap", { theme, width });
       await page.locator(leaks).screenshot({
-        path: `${WEB}tests/browser/__screens__/leaks-${width}-${theme}.png`,
+        path: screenshotPath(`leaks-${width}-${theme}.png`),
         animations: "disabled",
       });
     });

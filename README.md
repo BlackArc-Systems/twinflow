@@ -228,7 +228,7 @@ An external agent can use the SDK or MCP to construct a scenario, validate it, b
 
 ### Development and release status
 
-The Python package is `0.4.0a1`. The workspace release is `0.4.0-alpha.1`. Check the [build status](docs/enterprise/BUILD-STATUS.md) and [validation record](docs/enterprise/VALIDATION.md) for tested capabilities and outstanding acceptance criteria.
+The Python package and the workspace release are both `0.5.0`. Check the [build status](docs/enterprise/BUILD-STATUS.md) and [validation record](docs/enterprise/VALIDATION.md) for tested capabilities and outstanding acceptance criteria.
 
 ```bash
 python -m pip install -e ".[dev]"

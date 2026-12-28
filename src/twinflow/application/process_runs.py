@@ -12,18 +12,19 @@ from __future__ import annotations
 import builtins
 import hashlib
 import json
-import shutil
+import re
 import time
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
-from twinflow.application.process_port import CONFIG_FILES, ProcessCaller, ProcessUnavailable
+from twinflow.application.process_inputs import ProcessInputs, capture_inputs
+from twinflow.application.process_port import ProcessCaller, ProcessUnavailable
 from twinflow.application.process_projects import ProcessProjects, key_index
-from twinflow.application.process_store import ProcessStore, now, write_config
-from twinflow.application.workspace import Workspace
-from twinflow.model.loader import dump_document
+from twinflow.application.process_store import ProcessStore, now
+from twinflow.application.workspace import Workspace, WorkSubmission
 
 REQUESTS = ("forecast", "analysis", "improve")
 MAX_RUNS = 200
@@ -127,6 +128,12 @@ class ProcessRuns:
         self, project_id: str, body: dict[str, Any], *, group: str | None = None
     ) -> dict[str, Any]:
         """B.2: one job per what-if entry; `{group, jobs}`."""
+        with self.store.lock():
+            return self._submit_locked(project_id, body, group)
+
+    def _submit_locked(
+        self, project_id: str, body: dict[str, Any], group: str | None
+    ) -> dict[str, Any]:
         view = self.projects.view(project_id)
         request = body.get("request")
         if request not in REQUESTS:
@@ -143,10 +150,7 @@ class ProcessRuns:
                 "This build of twinflow cannot run process projects yet. "
                 "The process compiler is not installed."
             )
-        version = self._version(project_id, body.get("config_version"))
-        state = self._state(project_id, body.get("state"))
         whatif_ids = list(body.get("whatifs") or [None])
-        details = {w: self._whatif(project_id, w) for w in whatif_ids if w is not None}
         named = [w for w in whatif_ids if w is not None]
         entries: list[list[str]] = (
             [[], named]
@@ -154,25 +158,66 @@ class ProcessRuns:
             else [[] if w is None else [w] for w in whatif_ids]
         )
         key = str(body["request_key"])
-        group = group or "g-" + _digest(key)[:12]
+        group = group or "g-" + _digest([project_id, key])[:12]
+        request_digest = _digest(
+            [
+                project_id,
+                request,
+                body.get("state"),
+                body.get("config_version"),
+                settings,
+                entries,
+                body.get("source_run_id"),
+            ]
+        )
+        first_claim = self.repository.find_request_claim(f"{key}:0")
+        if first_claim is not None:
+            previous = self.repository.get("jobs", first_claim[1])
+            if previous.get("run_group_request") == request_digest:
+                jobs = []
+                for entry in range(len(entries)):
+                    claim = self.repository.find_request_claim(f"{key}:{entry}")
+                    if claim is None or claim[0] != request_digest:
+                        raise RunBlocked(
+                            "This run group is incomplete. Open run history to inspect it."
+                        )
+                    jobs.append(self.repository.get("jobs", claim[1]))
+                return {
+                    "group": previous["group"],
+                    "jobs": [run_row(job, view["label"], detail=True) for job in jobs],
+                }
+            if previous.get("run_group_request") is not None:
+                raise RunBlocked("Request key was used with different inputs")
+        if len(entries) > self.workspace.max_active_jobs:
+            raise RunBlocked(f"Pick at most {self.workspace.max_active_jobs} runs for one group.")
+        version = self._version(project_id, body.get("config_version"))
+        state = self._state(project_id, body.get("state"))
+        details = {w: self._whatif(project_id, w) for w in dict.fromkeys(named)}
+        frozen = self._capture(project_id, version["version"], state, list(details.values()))
+        if body.get("source_run_id") is not None:
+            self._check_forecast_source(project_id, body, frozen, details)
         common = {
             "project": {"id": project_id, "label": view["label"]},
             "config": self._config_inputs(version),
             "state": state,
             "settings": settings,
             "request": request,
+            "source_run_id": body.get("source_run_id"),
         }
-        jobs = [
-            self._submit_one(
-                project_id,
-                common,
-                [details[w] for w in ids],
-                group,
-                f"{key}:{index}",
+        submissions = [
+            self._prepare_job(
+                common, [details[w] for w in ids], frozen, group, f"{key}:{index}", request_digest
             )
             for index, ids in enumerate(entries)
         ]
-        return {"group": group, "jobs": [run_row(j, view["label"], detail=True) for j in jobs]}
+        if first_claim is not None:
+            jobs = self._legacy_replay(submissions)
+        else:
+            jobs = self.workspace.submit_work_group(submissions, "process_run")
+        return {
+            "group": jobs[0]["group"],
+            "jobs": [run_row(job, view["label"], detail=True) for job in jobs],
+        }
 
     @staticmethod
     def _settings(raw: dict[str, Any]) -> dict[str, Any]:
@@ -186,6 +231,43 @@ class ProcessRuns:
         ):
             raise RunRefused(f"Look ahead from 1 to {MAX_HORIZON_DAYS} working days.")
         return {"runs": runs, "seed": seed, "horizon_days": horizon}
+
+    def _check_forecast_source(
+        self,
+        project_id: str,
+        body: dict[str, Any],
+        frozen: ProcessInputs,
+        whatifs: dict[str, dict[str, Any]],
+    ) -> None:
+        try:
+            source = self.repository.get("jobs", body["source_run_id"])
+        except KeyError as exc:
+            raise RunBlocked("The source forecast could not be found") from exc
+        if (
+            source.get("project_id") != project_id
+            or source.get("status") != "completed"
+            or source.get("request") != "forecast"
+            or body["request"] != "forecast"
+            or source.get("state_id") != body.get("state")
+            or source.get("config_version") != body.get("config_version")
+        ):
+            raise RunBlocked("The change must use the original forecast project, setup and state")
+        digest = source.get("input_digest")
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise RunBlocked("This older forecast has no saved inputs. Start a new forecast first.")
+        root = self.repository.root / "artifacts" / "process-inputs" / digest
+        original = ProcessInputs(root, digest).verify()
+        current = frozen.verify()
+        prefix = "project/whatifs/"
+        if {k: v for k, v in original.items() if not k.startswith(prefix)} != {
+            k: v for k, v in current.items() if not k.startswith(prefix)
+        }:
+            raise RunBlocked("Forecast inputs changed since the source run. Start a new forecast.")
+        for item in whatifs.values():
+            if item.get("file") is not None:
+                path = f"project/{item['file']}"
+                if path in original and original[path] != current.get(path):
+                    raise RunBlocked("The selected change was edited since the original forecast.")
 
     def _version(self, project_id: str, version: str | None) -> dict[str, Any]:
         if version is None:
@@ -254,14 +336,16 @@ class ProcessRuns:
             "parts": [{"id": w["id"], "label": w["label"]} for w in whatifs],
         }
 
-    def _submit_one(
+    def _prepare_job(
         self,
-        project_id: str,
         common: dict[str, Any],
         whatifs: list[dict[str, Any]],
+        frozen: ProcessInputs,
         group: str,
         key: str,
-    ) -> dict[str, Any]:
+        request_digest: str,
+    ) -> WorkSubmission:
+        project_id = common["project"]["id"]
         settings, version = common["settings"], common["config"]["version"]
         whatif = self._whatif_inputs(whatifs)
         state = common["state"]
@@ -281,6 +365,9 @@ class ProcessRuns:
             "whatif": row_whatif,
             "config_version": version,
             "group": group,
+            "input_digest": frozen.digest,
+            "source_run_id": common["source_run_id"],
+            "run_group_request": request_digest,
             "status": "queued",
             "created_at": now(),
             "reps": settings["runs"],
@@ -290,40 +377,57 @@ class ProcessRuns:
             "result": None,
             "error": None,
         }
-        fingerprint = _digest(
-            [
-                project_id,
-                common["request"],
-                proposed["state_id"],
-                proposed["whatif_id"],
-                version,
-                settings,
-            ]
-        )
 
         def work(job_id: str, cancelled: Callable[[], bool]) -> dict[str, Any]:
-            return self._run(job_id, project_id, labels, [w["id"] for w in whatifs], cancelled)
+            return self._run(job_id, frozen, labels, [w["id"] for w in whatifs], cancelled)
 
-        return self.workspace.submit_work(key, fingerprint, proposed, work, "process_run")
+        return WorkSubmission(key, request_digest, proposed, work)
+
+    def _legacy_replay(self, submissions: list[WorkSubmission]) -> list[dict[str, Any]]:
+        """Keep completed pre-manifest claims replayable without adding children to old groups."""
+        jobs = []
+        for item in submissions:
+            claim = self.repository.find_request_claim(item.key)
+            if claim is None:
+                raise RunBlocked(
+                    "This older run group is incomplete. Start a new run to try again."
+                )
+            job = self.repository.get("jobs", claim[1])
+            fields = (
+                "project_id",
+                "request",
+                "state_id",
+                "whatif_id",
+                "config_version",
+                "reps",
+                "seed",
+                "horizon_days",
+            )
+            if any(job.get(field) != item.job.get(field) for field in fields):
+                raise RunBlocked("Request key was used with different inputs")
+            jobs.append(job)
+        return jobs
+
+    def _capture(
+        self,
+        project_id: str,
+        version: str,
+        state: dict[str, Any] | None,
+        whatifs: Sequence[dict[str, Any]],
+        *,
+        artifacts: Path | None = None,
+    ) -> ProcessInputs:
+        return capture_inputs(
+            artifacts if artifacts is not None else self.repository.root / "artifacts",
+            self.store,
+            self.projects.folder(project_id),
+            project_id,
+            version,
+            state["id"] if state else None,
+            whatifs,
+        )
 
     # Running -----------------------------------------------------------------------------
-
-    def _folder(self, job_id: str, project_id: str, version: str, whatifs: Sequence[str]) -> Path:
-        """A copy of the project with the setup version's files and the what-ifs it needs."""
-        folder = self.repository.root / "artifacts" / job_id / "project"
-        shutil.rmtree(folder, ignore_errors=True)
-        shutil.copytree(self.projects.folder(project_id), folder, symlinks=True)
-        for name in CONFIG_FILES:
-            (folder / name).unlink(missing_ok=True)
-        write_config(folder, self.store.version_files(project_id, version))
-        for whatif_id in whatifs:
-            target = folder / "whatifs" / f"{whatif_id}.yaml"
-            if not target.is_file():
-                whatif = self.store.unsaved_whatif(project_id, whatif_id)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                body = {k: whatif[k] for k in ("label", "does", "kind", "changes")}
-                target.write_text(dump_document(body), encoding="utf-8")
-        return folder
 
     def _progress(self, job_id: str) -> Callable[[int, int], None]:
         started = time.monotonic()
@@ -345,30 +449,32 @@ class ProcessRuns:
     def _run(
         self,
         job_id: str,
-        project_id: str,
+        frozen: ProcessInputs,
         labels: dict[str, Any],
         whatifs: Sequence[str],
         cancelled: Callable[[], bool],
     ) -> dict[str, Any]:
         version = labels["config"]["version"]
         settings = labels["settings"]
-        folder = self._folder(job_id, project_id, version, whatifs)
-        state = labels["state"]
-        result = self.caller.run_project(
-            folder,
-            request=labels["request"],
-            state=self.store.state_path(project_id, state["id"]) if state else None,
-            whatifs=[folder / "whatifs" / f"{w}.yaml" for w in whatifs],
-            runs=settings["runs"],
-            seed=settings["seed"],
-            horizon_days=settings["horizon_days"],
-            labels=labels,
-            progress=self._progress(job_id),
-            cancelled=cancelled,
-        )
+        with frozen.materialize() as inputs:
+            folder = inputs.project
+            result = self.caller.run_project(
+                folder,
+                request=labels["request"],
+                state=inputs.state,
+                whatifs=[folder / "whatifs" / f"{w}.yaml" for w in whatifs],
+                runs=settings["runs"],
+                seed=settings["seed"],
+                horizon_days=settings["horizon_days"],
+                labels=labels,
+                progress=self._progress(job_id),
+                cancelled=cancelled,
+            )
         result = {**result, "config_version": version}
         result.setdefault("request", labels["request"])
-        (folder.parent / "result.json").write_text(
+        artifact = self.repository.root / "artifacts" / job_id
+        artifact.mkdir(parents=True, exist_ok=True)
+        (artifact / "result.json").write_text(
             json.dumps(result, indent=2, allow_nan=False), encoding="utf-8"
         )
         return result
@@ -377,25 +483,24 @@ class ProcessRuns:
 
     def live_meta(self, project_id: str) -> dict[str, Any]:
         self.projects.view(project_id)
-        version = self._version(project_id, None)
-        folder = self._live_folder(project_id, version["version"])
-        return self.caller.live_meta(folder)
-
-    def _live_folder(self, project_id: str, version: str) -> Path:
-        folder = self.store.base(project_id) / "work" / "live"
-        shutil.rmtree(folder, ignore_errors=True)
-        shutil.copytree(self.projects.folder(project_id), folder, symlinks=True)
-        write_config(folder, self.store.version_files(project_id, version))
-        return folder
+        with TemporaryDirectory(prefix="twinflow-live-meta-") as temporary:
+            with self.store.lock():
+                version = self._version(project_id, None)
+                inputs = self._capture(
+                    project_id, version["version"], None, [], artifacts=Path(temporary)
+                )
+            return self.caller.live_meta(inputs.project)
 
     def live(self, project_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """One live run as a job; its result is the LiveRunResponse."""
         view = self.projects.view(project_id)
         if not self.caller.offers("live_run"):
             raise ProcessUnavailable("This build of twinflow has no live builder yet.")
-        version = self._version(project_id, None)
+        with self.store.lock():
+            version = self._version(project_id, None)
+            frozen = self._capture(project_id, version["version"], None, [])
         runs = min(int(body.get("runs") or MAX_LIVE_RUNS), MAX_LIVE_RUNS)
-        seed = int(body.get("seed") or 7)
+        seed = int(body.get("seed", 7))
         request = {k: v for k, v in body.items() if k not in ("runs", "seed", "request_key")}
         key = str(body.get("request_key") or uuid.uuid4().hex)
         proposed = {
@@ -410,6 +515,7 @@ class ProcessRuns:
             "whatif": None,
             "config_version": version["version"],
             "group": None,
+            "input_digest": frozen.digest,
             "status": "queued",
             "created_at": now(),
             "reps": runs,
@@ -421,8 +527,10 @@ class ProcessRuns:
         fingerprint = _digest([project_id, "live", request, version["version"], runs, seed])
 
         def work(job_id: str, cancelled: Callable[[], bool]) -> dict[str, Any]:
-            folder = self._folder(job_id, project_id, version["version"], [])
-            found = self.caller.live_run(folder, request, runs=runs, seed=seed, cancelled=cancelled)
+            with frozen.materialize() as inputs:
+                found = self.caller.live_run(
+                    inputs.project, request, runs=runs, seed=seed, cancelled=cancelled
+                )
             return {**found, "config_version": version["version"]}
 
         job = self.workspace.submit_work(key, fingerprint, proposed, work, "process_live")
@@ -435,25 +543,42 @@ class ProcessRuns:
         label = self.projects.label(project) if isinstance(project, str) else None
         return run_row(job, label, detail=detail)
 
-    def facets(self, project: str | None) -> dict[str, Any]:
+    def facets(
+        self,
+        project: str | None,
+        *,
+        client_projects: list[str] | None = None,
+        role: str | None = None,
+    ) -> dict[str, Any]:
         """B.3 filter menus: projects, as_of dates and what-ifs that have runs."""
         filters: list[tuple[tuple[str, ...], str | None, str]] = [
             (("$.domain",), "manufacturing", "process")
         ]
-        if project is not None:
-            filters.append((("$.project_id",), None, project))
-        rows, _ = self.repository.page("jobs", filters=filters, limit=1000)
-        projects: dict[str, str] = {}
+        projects: dict[str, None] = {}
         as_of: dict[str | None, None] = {}
         whatifs: dict[str, str] = {}
-        for job in rows:
-            if isinstance(job.get("project_id"), str):
-                projects.setdefault(job["project_id"], self.projects.label(job["project_id"]))
-            as_of.setdefault(job.get("state_as_of"), None)
-            if isinstance(job.get("whatif"), dict):
-                whatifs.setdefault(job["whatif"]["id"], job["whatif"]["label"])
+        cursor = None
+        while True:
+            rows, cursor = self.repository.page(
+                "jobs",
+                filters=filters,
+                before=cursor,
+                limit=1000,
+                job_summary=True,
+                job_project=project,
+                job_projects=client_projects,
+                job_role=role,
+            )
+            for job in rows:
+                if isinstance(job.get("project_id"), str):
+                    projects.setdefault(job["project_id"], None)
+                as_of.setdefault(job.get("state_as_of"), None)
+                if isinstance(job.get("whatif"), dict):
+                    whatifs.setdefault(job["whatif"]["id"], job["whatif"]["label"])
+            if cursor is None:
+                break
         return {
-            "projects": [{"id": k, "label": v} for k, v in projects.items()],
+            "projects": [{"id": key, "label": self.projects.label(key)} for key in projects],
             "as_of": sorted((d for d in as_of if d), reverse=True)
             + ([None] if None in as_of else []),
             "whatifs": [{"id": k, "label": v} for k, v in whatifs.items()],

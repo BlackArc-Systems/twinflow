@@ -4,7 +4,7 @@ T-229 (TF-006, REQ-196). Run this ONCE, inside the RL repo's own environment, fr
 RL repo folder (it needs `factory_mdp`, numpy and pandas, which twinflow does not install):
 
     cd ~/Projects/rl-mfg-supplychain && uv run python \
-        ~/Projects/manufacturing-twin-tf006-step/tests/engines/step/make_golden.py
+        ~/Projects/twinflow-tf006-step/tests/engines/step/make_golden.py
 
 The pytest tests read only the JSON file; they never import the RL repo. Re-run only when
 the RL repo's model changes on purpose, and review the diff of `golden.json`.

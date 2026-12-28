@@ -128,11 +128,8 @@ test("a forecast run draws the run header and the forecast view", async ({
   await expect(head).toContainText("30 test runs");
   await expect(
     head.getByRole("link", { name: "← Run history" }),
-  ).toHaveAttribute("href", "?page=history");
-  await expect(head.getByRole("link", { name: "Export HTML" })).toHaveAttribute(
-    "href",
-    "/api/workspace/jobs/r-0116/export",
-  );
+  ).toHaveAttribute("href", "?page=history&project=acme-blanket-orders");
+  await expect(head.getByRole("button", { name: "Export JSON" })).toBeEnabled();
   await expect(
     head.getByRole("link", { name: "Compare with…" }),
   ).toHaveAttribute("href", "?page=history&project=acme-blanket-orders");

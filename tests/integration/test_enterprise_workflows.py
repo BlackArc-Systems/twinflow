@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from twinflow.application.scenarios import evaluate_capsule, validate_content
 from twinflow.data import SnapshotBuilder, SQLiteEventStore, parse_event
+from twinflow.sdk import TwinflowClient, TwinflowError
 from twinflow.service.app import create_app
 from twinflow.service.auth import add_token
 from twinflow.service.settings import ServiceSettings
@@ -116,6 +117,221 @@ def test_configured_policy_records_actual_dispatch_boundaries(tmp_path: Path) ->
     assert len({row["state_version"] for row in decisions}) == len(decisions)
 
 
+def test_site_snapshots_replay_by_exact_id_and_do_not_borrow_freshness(tmp_path: Path) -> None:
+    with TestClient(create_app(ROOT / "examples", workspace_root=tmp_path)) as client:
+        api = "/api/workspace/data"
+        event = {
+            "event_id": "a",
+            "source": "erp",
+            "source_revision": "1",
+            "occurred_at": "2026-01-01T00:00:00Z",
+            "ingested_at": "2026-01-01T00:00:00Z",
+            "entity_id": "order-1",
+            "entity_type": "order",
+            "event_type": "updated",
+        }
+        batch = client.post(
+            f"{api}/events",
+            json={
+                "records": [
+                    {**event, "site_id": "north", "payload": {"qty": 2}},
+                    {**event, "site_id": "south", "payload": {"qty": 3}},
+                ]
+            },
+        )
+        assert batch.status_code == 201, batch.text
+        request = {
+            "known_at": "2026-01-01T00:00:10Z",
+            "freshness_rules": [{"name": "orders", "source": "erp", "maximum_age_seconds": 20}],
+        }
+        for site, qty in (("north", 2), ("south", 3)):
+            reply = client.post(
+                f"{api}/snapshots",
+                json={
+                    **request,
+                    "site_id": site,
+                    "authority_revision": "v1",
+                    "field_authority": {"order": {"qty": "erp"}},
+                },
+            )
+            assert reply.status_code == 201, reply.text
+            doc = reply.json()
+            assert doc["ready"] and doc["entities"][0]["values"]["qty"] == qty
+            assert doc["entities"][0]["field_sources"]["qty"] == [site, "erp", "a", "1"]
+            assert client.get(f"{api}/snapshots/{doc['snapshot_id']}").json() == {
+                "id": doc["snapshot_id"],
+                **doc,
+            }
+        missing = client.post(f"{api}/snapshots", json={**request, "site_id": "unknown"}).json()
+        assert missing["freshness"]["status"] == "missing" and not missing["ready"]
+        assert client.get(f"{api}/snapshots/missing").status_code == 404
+
+
+def test_decision_profile_is_site_bound_and_historical_replay_cannot_be_ready(
+    tmp_path: Path,
+) -> None:
+    policy = tmp_path / "profile.json"
+    policy.write_text(
+        json.dumps(
+            [
+                {
+                    "site_id": "shop",
+                    "id": "dispatch",
+                    "revision": "dispatch-1",
+                    "freshness_rules": [
+                        {"name": "inventory", "source": "erp", "maximum_age_seconds": 60},
+                    ],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    settings = ServiceSettings(operational_profiles_file=policy)
+    with TestClient(
+        create_app(ROOT / "examples", workspace_root=tmp_path / "workspace", settings=settings)
+    ) as client:
+        tool_contracts = client.get("/api/workspace/tool-contracts").json()
+        assert tool_contracts["operational_profiles"] == [
+            {"id": "dispatch", "revision": "dispatch-1", "site_id": "shop"}
+        ]
+        api = "/api/workspace/data"
+        request = {
+            "site_id": "shop",
+            "decision_profile_id": "dispatch",
+            "known_at": "2026-01-01T00:00:00Z",
+        }
+        missing = client.post(f"{api}/snapshots", json=request).json()
+        assert missing["freshness"]["status"] == "missing" and not missing["ready"]
+        record = {
+            **tool_contracts["event_example"][0],
+            "site_id": "shop",
+            "source": "erp",
+            "occurred_at": request["known_at"],
+            "ingested_at": request["known_at"],
+        }
+        assert client.post(f"{api}/events", json={"records": [record]}).status_code == 201
+        fresh = client.post(f"{api}/snapshots", json=request).json()
+        assert fresh["ready"] and fresh["decision_profile"]["revision"] == "dispatch-1"
+        assert fresh["source_watermarks"]["erp"] == "2026-01-01T00:00:00+00:00"
+        historical = client.post(f"{api}/snapshots", json={**request, "historical": True}).json()
+        assert historical["status"] == "historical" and not historical["ready"]
+        stale = client.post(
+            f"{api}/snapshots", json={**request, "known_at": "2026-01-02T00:00:00Z"}
+        ).json()
+        assert stale["freshness"]["status"] == "stale" and not stale["ready"]
+        assert (
+            client.post(f"{api}/snapshots", json={**request, "site_id": "other"}).status_code == 422
+        )
+        assert (
+            client.post(
+                f"{api}/snapshots",
+                json={
+                    **request,
+                    "freshness_rules": [
+                        {"name": "override", "source": "erp", "maximum_age_seconds": 99}
+                    ],
+                },
+            ).status_code
+            == 422
+        )
+
+
+def test_contract_discovery_is_available_without_sample_data(tmp_path: Path) -> None:
+    app = create_app(tmp_path / "no-examples", workspace_root=tmp_path / "workspace")
+    with TestClient(app) as client:
+        response = client.get("/api/workspace/tool-contracts")
+    assert response.status_code == 200
+    contract = response.json()
+    assert contract["event_example"] == []
+    assert contract["scheduling"]["schema_version"] == "2.0"
+    assert "scheduling_example" not in contract
+
+
+def test_sdk_source_batch_is_cursor_bound_and_atomic(tmp_path: Path) -> None:
+    tokens_file = tmp_path / "tokens.json"
+    reader = add_token(tokens_file, caller_id="reader", scopes=["read"], days=None)
+    planner = add_token(tokens_file, caller_id="planner", scopes=["read", "plan"], days=None)
+    with TestClient(
+        create_app(
+            ROOT / "examples",
+            workspace_root=tmp_path / "workspace",
+            settings=ServiceSettings(tokens_file=tokens_file),
+        )
+    ) as client:
+
+        def transport(method, url, headers, body):
+            answer = client.request(method, url, headers=headers, content=body)
+            return answer.status_code, answer.content
+
+        read_client = TwinflowClient("http://testserver", token=reader, transport=transport)
+        plan_client = TwinflowClient("http://testserver", token=planner, transport=transport)
+        raw = plan_client.request("/tool-contracts")["event_example"][0]
+        event = {**raw, "site_id": "shop", "source": "erp"}
+        batch = {
+            "site_id": "shop",
+            "source": "erp",
+            "batch_id": "one",
+            "mapping_revision": "v1",
+            "expected_cursor": None,
+            "next_cursor": "c1",
+            "records": [event],
+        }
+        with pytest.raises(TwinflowError) as denied:
+            read_client.ingest_source_batch(batch)
+        assert denied.value.status == 403
+        assert read_client.operational_source_cursor("shop", "erp")["cursor"] is None
+        accepted = plan_client.ingest_source_batch(batch)
+        assert accepted["inserted"] == 1
+        assert plan_client.ingest_source_batch(batch) == accepted
+        assert read_client.operational_source_cursor("shop", "erp")["cursor"] == "c1"
+        assert read_client.operational_source_batch("shop", "erp", "one") == accepted
+
+        wrong = {
+            **batch,
+            "batch_id": "two",
+            "mapping_revision": "v2",
+            "expected_cursor": "c1",
+            "next_cursor": "c2",
+        }
+        conflicting = {**event, "payload": {"field": "conflict"}}
+        with pytest.raises(TwinflowError) as refused:
+            plan_client.ingest_source_batch(
+                {
+                    **wrong,
+                    "records": [{**event, "event_id": "another"}, conflicting],
+                }
+            )
+        assert refused.value.status == 409
+        assert read_client.operational_source_cursor("shop", "erp")["cursor"] == "c1"
+        with pytest.raises(TwinflowError) as missing:
+            read_client.operational_source_batch("shop", "erp", "two")
+        assert missing.value.status == 404
+        corrected = plan_client.ingest_source_batch(
+            {
+                **wrong,
+                "records": [{**event, "event_id": "another"}, event],
+            }
+        )
+        assert (corrected["inserted"], corrected["duplicates"]) == (1, 1)
+        assert read_client.operational_source_cursor("shop", "erp")["cursor"] == "c2"
+        assert plan_client.ingest_source_batch(batch) == accepted
+        assert read_client.operational_source_batch("shop", "erp", "two") == corrected
+        snapshot = plan_client.build_snapshot("2027-01-01T00:00:00Z", site_id="shop")
+        assert snapshot["source_batches"] == [
+            {
+                "site_id": "shop",
+                "source": "erp",
+                "batch_id": batch_id,
+                "mapping_revision": revision,
+                "event_identities": [["shop", "erp", event_id, event["source_revision"]]],
+            }
+            for batch_id, revision, event_id in (
+                ("one", "v1", event["event_id"]),
+                ("two", "v2", "another"),
+            )
+        ]
+
+
 def test_revision_order_is_total_and_correction_cycles_block_readiness(tmp_path: Path) -> None:
     base = json.loads((ROOT / "examples/data/operational-events.jsonl").read_text().splitlines()[0])
     versions = [
@@ -178,6 +394,7 @@ def test_exact_review_and_dry_run_receipt_are_evidence_bound(tmp_path: Path) -> 
             path + "/approve",
             json={"reviewed_digest": proposal["proposal"]["digest"], "reviewer": "test"},
         ).json()
+        assert approval["approved_by"] == "test"
         body = {
             "approval_id": approval["approval_id"],
             "request_key": "dry-1",

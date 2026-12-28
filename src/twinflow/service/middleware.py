@@ -1,8 +1,8 @@
 """Caller authentication, request bounds, correlation, and sanitized failures (COMP-120).
 
-Every HTTP path except the ``/health`` and ``/ready`` probes is protected, which covers
-``/api``, ``/mcp``, ``/openapi.json``, ``/docs`` and ``/redoc`` and fails closed for any
-route added later. The correlation id is put in ``scope["state"]["correlation_id"]`` and
+The ``/health`` and ``/ready`` probes and optional built workspace assets are public.
+Other routes require the configured caller identity, including later additions. The
+correlation id is put in ``scope["state"]["correlation_id"]`` and
 echoed as the ``X-Correlation-ID`` response header. Refusals are small JSON bodies
 ``{code, detail, correlation_id}``; they never carry a token, a hash, a path or a traceback.
 """
@@ -15,7 +15,7 @@ import uuid
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl
 
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -63,12 +63,14 @@ class ServiceBoundaryMiddleware:
         max_request_bytes: int,
         max_mcp_request_bytes: int,
         max_project_request_bytes: int | None = None,
+        serve_workspace_web: bool = False,
     ) -> None:
         self.app = app
         self.registry = registry
         self.max_request_bytes = max_request_bytes
         self.max_mcp_request_bytes = max_mcp_request_bytes
         self.max_project_request_bytes = max_project_request_bytes or max_request_bytes
+        self.serve_workspace_web = serve_workspace_web
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -84,7 +86,16 @@ class ServiceBoundaryMiddleware:
         scope.setdefault("state", {})["correlation_id"] = correlation_id
         path = str(scope.get("path", ""))
         try:
-            if path not in PUBLIC_PATHS:
+            workspace_asset = (
+                self.serve_workspace_web
+                and scope.get("method")
+                in (
+                    "GET",
+                    "HEAD",
+                )
+                and (path == "/" or path.startswith("/assets/"))
+            )
+            if path not in PUBLIC_PATHS and not workspace_asset:
                 scope.setdefault("state", {})["caller"] = self._caller(scope, headers)
             limit = self._body_limit(path)
             _check_declared_length(headers, limit)
@@ -132,7 +143,8 @@ class ServiceBoundaryMiddleware:
         replay = iter(request_messages)
 
         async def replay_receive() -> Message:
-            return next(replay, {"type": "http.disconnect"})
+            message = next(replay, None)
+            return await receive() if message is None else message
 
         response_started = False
 
@@ -140,9 +152,10 @@ class ServiceBoundaryMiddleware:
             nonlocal response_started
             if message["type"] == "http.response.start":
                 response_started = True
-                response_headers = list(message.get("headers", []))
-                response_headers.append((b"x-correlation-id", correlation_id.encode()))
-                message["headers"] = response_headers
+                headers = MutableHeaders(scope=message)
+                headers["X-Correlation-ID"] = correlation_id
+                if self.registry is not None and "caller" in scope["state"]:
+                    headers["Cache-Control"] = "no-store"
             await send(message)
 
         try:
@@ -192,7 +205,7 @@ def _correlation_id(value: str | None) -> str:
 async def _refuse(
     scope: Scope, refusal: _Refusal, correlation_id: str, receive: Receive, send: Send
 ) -> None:
-    headers = {"X-Correlation-ID": correlation_id}
+    headers = {"X-Correlation-ID": correlation_id, "Cache-Control": "no-store"}
     if refusal.status == 401:
         headers["WWW-Authenticate"] = "Bearer"
     response = JSONResponse(

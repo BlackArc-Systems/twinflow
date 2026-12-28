@@ -1,8 +1,9 @@
 // State map and money leaks inside the offline race view (B-21, B-22 wired into RaceView).
+import { screenshotPath } from "../screenshots";
 import { expect, test, type Page } from "@playwright/test";
 import { pathToFileURL } from "node:url";
 import { fillTemplate } from "../report/fill";
-import { axeViolations, FULL, WEB } from "../fixtures";
+import { axeViolations, FULL } from "../fixtures";
 
 async function open(page: Page, width = 1280, hash = "") {
   await page.setViewportSize({ width, height: 1000 });
@@ -71,7 +72,7 @@ for (const theme of ["light", "dark"] as const) {
       await open(page, width);
       for (const id of ["states", "leaks"])
         await page.locator(`#${id}`).screenshot({
-          path: `${WEB}tests/browser/__screens__/race-${id}-${width}-${theme}.png`,
+          path: screenshotPath(`race-${id}-${width}-${theme}.png`),
           animations: "disabled",
         });
     });

@@ -1,14 +1,13 @@
 // B-35: the sweep view in the offline file.
+import { screenshotPath } from "../screenshots";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fillTemplate, readJson } from "./fill";
 
 const web = fileURLToPath(new URL("../../../", import.meta.url));
 const GOLDEN = join(web, "../docs/design/sweep-view-model.example.json");
-const SCREENS = join(web, "tests/browser/__screens__");
 
 test("the cnc-shop sweep puts the second shaft mill first", async ({
   page,
@@ -39,9 +38,8 @@ for (const theme of ["light", "dark"]) {
         .href + `?theme=${theme}`,
     );
     await expect(page.locator("[data-view='sweep']")).toBeVisible();
-    mkdirSync(SCREENS, { recursive: true });
     await page.screenshot({
-      path: join(SCREENS, `sweep-1280-${theme}.png`),
+      path: screenshotPath(`sweep-1280-${theme}.png`),
       fullPage: true,
     });
   });

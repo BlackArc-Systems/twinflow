@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
   PROCESS_TYPES,
@@ -7,8 +7,19 @@ import {
   typesText,
 } from "./types-lib.mjs";
 
-writeFileSync(TYPES, await typesText());
-console.log("wrote src/decision/types.ts");
-mkdirSync(dirname(PROCESS_TYPES), { recursive: true });
-writeFileSync(PROCESS_TYPES, await processTypesText());
-console.log("wrote src/process/types.ts");
+const check = process.argv.includes("--check");
+for (const [path, contents] of [
+  [TYPES, await typesText()],
+  [PROCESS_TYPES, await processTypesText()],
+]) {
+  if (check) {
+    if (readFileSync(path, "utf8") !== contents) {
+      console.error(`${path} is stale. Run npm run gen:types.`);
+      process.exitCode = 1;
+    }
+  } else {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, contents);
+    console.log(`wrote ${path}`);
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "revision": "demo-1",
+  "history_through": "2026-12-20",
+  "horizon_days": 7,
+  "method": "seasonal_naive",
+  "holdout_days": 7,
+  "rolling_origins": 7,
+  "series": [
+    {
+      "site_id": "north",
+      "item_id": "spring",
+      "unit": "each",
+      "history": [20, 25, 18, 24, 22, 0, 0, 20, 25, 18, 24, 22, 0, 0]
+    },
+    {
+      "site_id": "south",
+      "item_id": "spring",
+      "unit": "each",
+      "history": [10, 11, 10, 12, 11, 0, 0, 10, 11, 10, 12, 11, 0, 0]
+    }
+  ],
+  "overrides": [
+    {
+      "site_id": "north",
+      "item_id": "spring",
+      "day": "2026-12-21",
+      "quantity": 30,
+      "owner": "fixture-planner",
+      "reason": "Known Monday promotion in the example"
+    }
+  ]
+}

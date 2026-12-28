@@ -31,11 +31,68 @@ REST paths below are relative to `/api/workspace`. The service exposes its REST 
 | Build a problem | `build_problem_from_erp` | `POST /erp/problems` |
 | Solve and inspect candidate status | `solve_portfolio` | `POST /plans/portfolio` |
 | Read the trade-off menu | `get_pareto_menu` | `GET /portfolios/{id}/menu` |
+| Read committed source and candidate evidence | `get_portfolio_evidence` | `GET /portfolios/{id}/evidence` |
+| Replay an original ERP portfolio | `replay_erp_portfolio` | `POST /portfolios/{id}/replay` |
 | Read and page through assignments | `get_plan` | `GET /plans/{id}` |
 | Re-solve with overrides or insert a rush order | `resolve_with_overrides`, `insert_rush_order` | `POST /plans/{id}/resolve`, `POST /plans/{id}/rush` |
 | Compare or simulate | `compare_plans`, `simulate_plan` | `POST /plans/compare`, `POST /plans/{id}/simulate` |
 
 An agent should use the deployed instance's tool catalogue and schemas before constructing payloads. Check `verified` in portfolio statuses. Treat a blocked build or candidate without verification as a result that requires investigation. Supply a distinct `request_key` for each new idempotent operation and reuse it with the same inputs on retry. Read the [agent guide](AGENT-GUIDE.md#idempotency) for error handling and evidence limits.
+
+## Replay a committed ERP portfolio
+
+1. Build a problem from the mapped canonical snapshot and use its returned `problem_id` to solve a
+   portfolio. Save the returned `portfolio_id`.
+2. Read its evidence by that ID. The response identifies the extract, timezone, as-of instant,
+   snapshot, builder, problem, calendars, planning profile, K-table, objective, ordered overrides,
+   pipeline selection, seed and effective solve budget. Check each candidate's verification status.
+   Use `get_plan` to page through assignments and view their source row lineage.
+3. Replay the original portfolio with its ID and a new `request_key`. If the result matches, read the
+   returned portfolio's evidence and compare `outcome_digest` and `replay_of`. The digest compares
+   candidate content, menu, issues and recommendation and omits elapsed time. If a wall-clock limit
+   changes the outcome or the original engine configuration is unavailable, replay returns a conflict
+   and publishes no replacement. This applies to original ERP portfolios with recorded lineage.
+
+Operational snapshots have their own source identities and field-authority rules. Connecting one to
+this flow requires an adapter that maps the reconciled facts to `twinflow.erp/1` and retains the
+source batch, mapping revision and row lineage. The included operational events exercise
+reconciliation. They lack the routings, calendars, resources and units needed for that mapping.
+
+## Estimate a rush order
+
+Use `insert_rush_order` with a verified plan ID, an unused order ID, a mapped item and quantity, and
+a requested due date with its timezone offset. The [Ridgeview sample](../../examples/erp-import-sample/erp-snapshot.json)
+supports one unit of `SPR-001` on routing `RT-SPR-001` with a requested date of
+`2026-10-22T17:00:00-05:00`.
+
+The planner checks the source assignments and carries forward holds, frozen operations, and other
+constraints in the selected plan. Review the candidate's `verified` flag alongside
+`date_estimate.meets_requested_date`. A feasible schedule can finish after the requested date. The
+estimated route finish includes modeled outside lead after the last shop operation. Review
+`displaced_commitments` for existing jobs whose lateness increased, even if the solver reports no
+explicit date relaxations.
+
+This is a provisional finite-capacity estimate. Shipment timing and confidence intervals require
+separate evidence. Confirm customer commitments in the ERP.
+
+### Check reported materials
+
+Provide `bom_id` and `material_site_id` inside the rush order. The material check uses that BOM
+revision's direct components and the committed extract's reported balances at the named site.
+It subtracts outstanding production requirements, including held orders, before comparing the
+proposed quantity in the rush item's stock unit. Remaining quantity is measured before the rush.
+Required, available, and shortage quantities use the component's stock unit. The response
+identifies the source snapshot, BOM revision, and inventory rows.
+
+The check reports `unavailable` if the extract mixes sites or leaves inventory site IDs blank, if a
+needed component has no unique balance or compatible unit, or if its open sales lack stock
+allocation. Purchase orders and anticipated receipts contribute no supply. The schema records no
+inventory hold or reservation ledger, so this calculation is a conservative check of reported
+quantities. The owning ERP must establish available-to-promise quantities and reservations.
+
+On the Ridgeview sample, use `BOM-SPR-001` and site `MAIN` with one unit of `SPR-001`. The rush can
+meet the requested date on the modeled route while the reported wire balance falls short after
+open requirements. Review the capacity and material results together.
 
 ## Blackarc Core ERP (Flowline) integration design
 

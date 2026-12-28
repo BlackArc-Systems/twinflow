@@ -3,11 +3,17 @@
 // or one row's "Run again" submits runs, polls them until they are done, then reads the
 // totals again.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "../../process/process.css";
 import { EmptyState } from "../../decision/primitives";
 import type { WsPortfolio } from "../../process/portfolio/client";
-import { ApiError, clientsApi, download, projectsApi, runsApi } from "../api";
+import {
+  ApiError,
+  clientsApi,
+  downloadArtifact,
+  projectsApi,
+  runsApi,
+} from "../api";
 import { isRunActive } from "../RunHeader";
 import type { RefreshOnly } from "./ClientHeader";
 import { ClientView } from "./ClientView";
@@ -30,20 +36,6 @@ async function runProject(project: string, fallbackRuns: number) {
     },
     request_key: crypto.randomUUID(),
   });
-}
-
-/** The offline file; the service may not offer it yet (it says why). */
-async function exportPortfolio(clientId: string): Promise<string> {
-  const response = await fetch(clientsApi.exportUrl(clientId));
-  if (response.ok) {
-    download(`${clientId}-portfolio.html`, await response.text(), "text/html");
-    return "";
-  }
-  const payload = await response.json().catch(() => null);
-  const detail = payload?.detail;
-  return typeof detail === "string"
-    ? detail
-    : `The file could not be made (${response.status}).`;
 }
 
 export function ClientPage(props: { clientId: string }) {
@@ -91,9 +83,37 @@ export function ClientPage(props: { clientId: string }) {
   };
   const failed = (error: Error) => setNote(error.message);
 
+  const attempt = useRef<{
+    client: string;
+    only: RefreshOnly;
+    key: string;
+  } | null>(null);
   const refresh = useMutation({
-    mutationFn: (only: RefreshOnly) => clientsApi.refresh(props.clientId, only),
-    onSuccess: track,
+    mutationFn: (only: RefreshOnly) => {
+      if (
+        attempt.current?.client !== props.clientId ||
+        attempt.current.only !== only
+      ) {
+        attempt.current = {
+          client: props.clientId,
+          only,
+          key: crypto.randomUUID(),
+        };
+      }
+      return clientsApi.refresh(props.clientId, only, attempt.current.key);
+    },
+    onSuccess: (group) => {
+      attempt.current = null;
+      track(group);
+      if (group.refused.length) {
+        const reasons = group.refused.map(
+          (row) => `${row.label || row.project} — ${row.detail}`,
+        );
+        setNote(
+          `${group.jobs.length} accepted, ${group.refused.length} could not start. ${reasons.join(" ")}`,
+        );
+      }
+    },
     onError: failed,
   });
   const runAgain = useMutation({
@@ -139,9 +159,11 @@ export function ClientPage(props: { clientId: string }) {
           onRefresh={(only) => refresh.mutate(only)}
           onRunAgain={(project) => runAgain.mutate(project)}
           onExport={() =>
-            void exportPortfolio(props.clientId).then(setNote, (e: Error) =>
-              setNote(e.message),
-            )
+            void downloadArtifact(
+              clientsApi.exportUrl(props.clientId),
+              `${props.clientId}-portfolio.html`,
+              "text/html",
+            ).then(() => setNote(""), failed)
           }
         />
       )}

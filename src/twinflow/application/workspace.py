@@ -7,11 +7,15 @@ import fcntl
 import hashlib
 import json
 import logging
+import sqlite3
 import threading
+import time
 import uuid
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import IO, Any
 
@@ -28,10 +32,27 @@ from twinflow.application.solver_port import build_solver
 from twinflow.scheduling import SolveResult, solve
 
 log = logging.getLogger(__name__)
+_WORKSPACE_WORKERS = 2
+WORKSPACE_JOB_SURFACE = "workspace"
 
 
 class WorkspaceOwned(RuntimeError):  # noqa: N818 - names the condition, like the message
     """Another process holds the workspace's owner lock."""
+
+
+@dataclass(frozen=True)
+class WorkSubmission:
+    key: str
+    fingerprint: str
+    job: dict[str, Any]
+    work: Callable[[str, Callable[[], bool]], dict[str, Any]]
+
+
+@dataclass
+class _ActiveWork:
+    queued_at: float
+    started_at: float | None = None
+    future: Future[None] | None = None
 
 
 def _now() -> str:
@@ -103,9 +124,15 @@ class Workspace:
         except BlockingIOError as exc:
             self._ownership.close()
             raise WorkspaceOwned("Workspace is already owned by another service process") from exc
-        self.repository = WorkspaceRepository(
-            workspace_root, max_records_per_kind=max_records_per_kind
-        )
+        try:
+            self.repository = WorkspaceRepository(
+                workspace_root, max_records_per_kind=max_records_per_kind
+            )
+            self._recovered = self.repository.recover_jobs(_now())
+            self.projects = ProjectStore(self.repository, project_limits)
+        except BaseException:
+            self._ownership.close()
+            raise
         self.examples_root = Path(examples_root).resolve()
         self.max_active_jobs = max_active_jobs
         self.max_replications = max_replications
@@ -113,27 +140,53 @@ class Workspace:
         self.max_evidence_rows = max_evidence_rows
         self.max_content_bytes = max_content_bytes
         self.deployment_mode = deployment_mode
-        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="twinflow-workspace")
+        self._pool = ThreadPoolExecutor(
+            max_workers=_WORKSPACE_WORKERS, thread_name_prefix="twinflow-workspace"
+        )
         self._lock = threading.Lock()
         self._closed = False
+        self._executor_unavailable = False
         self._canceled: set[str] = set()
-        self._active: set[str] = set()
-        self.repository.recover_jobs(_now())
-        self.projects = ProjectStore(self.repository, project_limits)
+        self._active: dict[str, _ActiveWork] = {}
+        self._unsettled: set[str] = set()
 
     def close(self) -> None:
-        if self._closed:
-            return
         with self._lock:
+            if self._closed:
+                return
+            self._closed = True
             self._canceled.update(self._active)
         self._pool.shutdown(wait=True, cancel_futures=False)
         fcntl.flock(self._ownership.fileno(), fcntl.LOCK_UN)
         self._ownership.close()
-        self._closed = True
 
     def now(self) -> str:
         """Return the service timestamp used for repository audit events."""
         return _now()
+
+    def worker_status(self) -> dict[str, Any]:
+        """Report live local worker state independently of persisted job history."""
+        with self._lock:
+            queued = [item.queued_at for item in self._active.values() if item.started_at is None]
+            running = [
+                item.started_at for item in self._active.values() if item.started_at is not None
+            ]
+            now = time.monotonic()
+            return {
+                "status": "draining"
+                if self._closed
+                else "degraded"
+                if self._executor_unavailable or self._unsettled
+                else "ready",
+                "capacity": _WORKSPACE_WORKERS,
+                "queued": len(queued),
+                "running": len(running),
+                "oldest_queued_seconds": round(now - min(queued), 3) if queued else None,
+                "oldest_running_seconds": round(now - min(running), 3) if running else None,
+                "recovered_on_startup": self._recovered,
+                "executor_available": not self._executor_unavailable and not self._closed,
+                "unsettled": len(self._unsettled),
+            }
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -284,7 +337,9 @@ class Workspace:
             json.dumps(child), name, scenario_id, project_id=parent.get("project_id")
         )
 
-    def submit(self, scenario_id: str, reps: int, seed: int, key: str) -> dict[str, Any]:
+    def submit(
+        self, scenario_id: str, reps: int, seed: int, key: str, *, correlation_id: str | None = None
+    ) -> dict[str, Any]:
         if (
             not 1 <= reps <= self.max_replications
             or not 0 <= seed <= 2**32 - 1
@@ -306,16 +361,15 @@ class Workspace:
             "seed": seed,
             "result": None,
             "error": None,
+            "correlation_id": correlation_id,
         }
-        with self._lock:
-            job_id, created = self.repository.claim_job(
-                key, fingerprint, proposed, self.max_active_jobs
-            )
-            if created:
-                self._active.add(job_id)
-                self._pool.submit(self._execute, job_id, scenario["capsule"])
-                self.repository.append_audit(_now(), "evaluate", "job", job_id, "queued")
-        return self.repository.get("jobs", job_id)
+        return self.submit_work(
+            key,
+            fingerprint,
+            proposed,
+            partial(self._evaluate_job, scenario, scenario["capsule"]),
+            "evaluate",
+        )
 
     def submit_schedule_baseline(
         self, snapshot_id: str, reps: int, seed: int, key: str
@@ -339,7 +393,7 @@ class Workspace:
                 + json.dumps(issues)
             )
         capsule = self._schedule_capsule(scenario, snapshot)
-        scenarios.validate_content(json.dumps(capsule, allow_nan=False))
+        simulation_input = scenarios.validate_content(json.dumps(capsule, allow_nan=False))
         fingerprint = hashlib.sha256(
             json.dumps(
                 ["schedule_baseline", snapshot_id, snapshot["original_file_digest"], reps, seed]
@@ -350,6 +404,7 @@ class Workspace:
             "scenario_id": scenario["id"],
             **_job_labels(scenario),
             "schedule_snapshot_id": snapshot_id,
+            "simulation_input_digest": simulation_input.digest,
             "status": "queued",
             "created_at": _now(),
             "reps": reps,
@@ -357,17 +412,13 @@ class Workspace:
             "result": None,
             "error": None,
         }
-        with self._lock:
-            job_id, created = self.repository.claim_job(
-                key, fingerprint, proposed, self.max_active_jobs
-            )
-            if created:
-                self._active.add(job_id)
-                self._pool.submit(self._execute, job_id, scenario["capsule"])
-                self.repository.append_audit(
-                    _now(), "simulate_schedule_baseline", "job", job_id, "queued"
-                )
-        return self.repository.get("jobs", job_id)
+        return self.submit_work(
+            key,
+            fingerprint,
+            proposed,
+            partial(self._evaluate_job, scenario, capsule),
+            "simulate_schedule_baseline",
+        )
 
     @staticmethod
     def _schedule_capsule(
@@ -395,128 +446,92 @@ class Workspace:
         with self._lock:
             return job_id in self._canceled
 
-    def cancel(self, job_id: str) -> dict[str, Any]:
-        job = self.repository.get("jobs", job_id)
-        if job["status"] in ("queued", "running", "cancel_requested"):
-            with self._lock:
-                self._canceled.add(job_id)
-                changed = self.repository.transition_job(
-                    job_id, ("queued", "running"), {"status": "cancel_requested"}
-                )
-                if changed is not None:
-                    job = changed
-                    self.repository.append_audit(_now(), "cancel", "job", job_id, "requested")
-        return self.repository.get("jobs", job_id)
+    def job(self, job_id: str) -> dict[str, Any]:
+        """Read a job from the workspace API, preserving the separate example surface."""
+        row = self.repository.get("jobs", job_id)
+        if row.get("surface", WORKSPACE_JOB_SURFACE) != WORKSPACE_JOB_SURFACE:
+            raise KeyError(job_id)
+        return row
 
-    def _execute(self, job_id: str, capsule: dict[str, Any]) -> None:
+    def cancel(self, job_id: str, *, correlation_id: str | None = None) -> dict[str, Any]:
+        job = self.job(job_id)
+        if job["status"] not in ("queued", "running"):
+            return job
+        with self._lock:
+            canceled = self.repository.transition_job(
+                job_id, ("queued",), {"status": "canceled", "error": None, "finished_at": _now()}
+            )
+            if canceled is not None:
+                active = self._active.get(job_id)
+                if active and active.future is not None and active.future.cancel():
+                    self._active.pop(job_id)
+                self._audit_job(job_id, "cancel", "canceled", correlation_id)
+                return canceled
+            changed = self.repository.transition_job(
+                job_id, ("running",), {"status": "cancel_requested", "cancel_requested_at": _now()}
+            )
+            if changed is not None:
+                self._canceled.add(job_id)
+                self._audit_job(job_id, "cancel", "requested", correlation_id)
+        return self.job(job_id)
+
+    def _evaluate_job(
+        self,
+        scenario: dict[str, Any],
+        capsule: dict[str, Any],
+        job_id: str,
+        cancelled: Callable[[], bool],
+    ) -> dict[str, Any]:
         job = self.repository.get("jobs", job_id)
-        try:
-            if self._is_canceled(job_id):
-                raise InterruptedError("Experiment canceled")
-            running = self.repository.transition_job(job_id, ("queued",), {"status": "running"})
-            if running is None:
-                raise InterruptedError("Experiment canceled")
-            job = running
-            if job.get("schedule_snapshot_id") is not None:
-                scenario_record = self.repository.get("scenarios", job["scenario_id"])
-                schedule_snapshot = self.repository.get(
-                    "schedule_snapshots", job["schedule_snapshot_id"]
-                )
-                capsule = self._schedule_capsule(scenario_record, schedule_snapshot)
-                result = scenarios.evaluate_capsule(
-                    capsule,
-                    self.repository.root / "artifacts" / job_id,
-                    job["reps"],
-                    job["seed"],
-                    lambda: self._is_canceled(job_id),
-                    piece_release=True,
-                )
-                result["schedule_baseline"] = {
-                    "schedule_snapshot_id": schedule_snapshot["id"],
-                    "mode": "piece_dispatch_without_enforced_plan",
-                }
-                result["simulation_input_digest"] = scenarios.validate_content(
-                    json.dumps(capsule, allow_nan=False)
-                ).digest
-            else:
-                result = scenarios.evaluate_capsule(
-                    capsule,
-                    self.repository.root / "artifacts" / job_id,
-                    job["reps"],
-                    job["seed"],
-                    lambda: self._is_canceled(job_id),
-                )
-            scenario = self.repository.get("scenarios", job["scenario_id"])
-            snapshot = result["snapshot"]
-            result.update(
-                {
-                    "schema_version": "1.1",
-                    "scenario": {
-                        "id": scenario["id"],
-                        "digest": scenario["digest"],
-                        "parent_id": scenario["parent_id"],
-                    },
-                    "snapshot_ref": {"id": snapshot.get("id"), "as_of": snapshot.get("as_of")},
-                    "job": {
-                        "id": job_id,
-                        "status": "completed",
-                        "seed": job["seed"],
-                        "replications": job["reps"],
-                    },
-                    "model_validity": result.get("validity", "provisional"),
-                    "replication_outcomes": result.get("outcomes", []),
-                    "termination": {
-                        "status": "completed",
-                        "outcomes": result.get("outcomes", []),
-                    },
-                    "evidence": {
-                        "routes": [
-                            f"/api/workspace/jobs/{job_id}/query",
-                            f"/api/workspace/jobs/{job_id}/evidence",
-                            f"/api/workspace/jobs/{job_id}/export",
-                        ]
-                    },
-                }
-            )
-            (self.repository.root / "artifacts" / job_id / "result.json").write_text(
-                json.dumps(result, indent=2, allow_nan=False), encoding="utf-8"
-            )
-            if self._is_canceled(job_id):
-                raise InterruptedError("Experiment canceled")
-            changes = {"status": "completed", "result": result, "finished_at": _now()}
-            if self.repository.transition_job(job_id, ("running",), changes) is None:
-                self._finish_cancellation(job_id)
-        except InterruptedError:
-            self.repository.transition_job(
-                job_id,
-                ("queued", "running", "cancel_requested"),
-                {"status": "canceled", "error": None, "finished_at": _now()},
-            )
-        except (ValueError, TimeoutError) as exc:
-            failed = self.repository.transition_job(
-                job_id,
-                ("running",),
-                {"status": "failed", "error": str(exc), "finished_at": _now()},
-            )
-            if failed is None:
-                self._finish_cancellation(job_id)
-        except Exception:
-            log.exception("Workspace experiment failed: %s", job_id)
-            failed = self.repository.transition_job(
-                job_id,
-                ("running",),
-                {
-                    "status": "failed",
-                    "error": "Experiment failed; inspect the server log with this job ID",
-                    "finished_at": _now(),
+        schedule_snapshot_id = job.get("schedule_snapshot_id")
+        artifact_dir = self.repository.root / "artifacts" / job_id
+        result = scenarios.evaluate_capsule(
+            capsule,
+            artifact_dir,
+            job["reps"],
+            job["seed"],
+            cancelled,
+            piece_release=schedule_snapshot_id is not None,
+        )
+        if schedule_snapshot_id is not None:
+            result["schedule_baseline"] = {
+                "schedule_snapshot_id": schedule_snapshot_id,
+                "mode": "piece_dispatch_without_enforced_plan",
+            }
+            result["simulation_input_digest"] = job["simulation_input_digest"]
+        snapshot = result["snapshot"]
+        outcomes = result.get("outcomes", [])
+        result.update(
+            {
+                "schema_version": "1.1",
+                "scenario": {
+                    "id": scenario["id"],
+                    "digest": scenario["digest"],
+                    "parent_id": scenario["parent_id"],
                 },
-            )
-            if failed is None:
-                self._finish_cancellation(job_id)
-        finally:
-            with self._lock:
-                self._active.discard(job_id)
-                self._canceled.discard(job_id)
+                "snapshot_ref": {"id": snapshot.get("id"), "as_of": snapshot.get("as_of")},
+                "job": {
+                    "id": job_id,
+                    "status": "completed",
+                    "seed": job["seed"],
+                    "replications": job["reps"],
+                },
+                "model_validity": result.get("validity", "provisional"),
+                "replication_outcomes": outcomes,
+                "termination": {"status": "completed", "outcomes": outcomes},
+                "evidence": {
+                    "routes": [
+                        f"/api/workspace/jobs/{job_id}/query",
+                        f"/api/workspace/jobs/{job_id}/evidence",
+                        f"/api/workspace/jobs/{job_id}/export",
+                    ]
+                },
+            }
+        )
+        (artifact_dir / "result.json").write_text(
+            json.dumps(result, indent=2, allow_nan=False), encoding="utf-8"
+        )
+        return result
 
     def submit_work(
         self,
@@ -531,63 +546,155 @@ class Workspace:
         The same claim, queue bound, cancel and recovery path as `submit`; `work` returns
         the result. A replayed key returns the first job without running anything.
         """
-        if not key or len(key) > 200:
+        submission = WorkSubmission(key, fingerprint, proposed, work)
+        return self.submit_work_group([submission], operation)[0]
+
+    def submit_work_group(
+        self, submissions: Sequence[WorkSubmission], operation: str
+    ) -> list[dict[str, Any]]:
+        """Persist a complete group before scheduling any of its work."""
+        if any(not item.key or len(item.key) > 200 for item in submissions):
             raise ValueError("Invalid request key")
         with self._lock:
-            job_id, created = self.repository.claim_job(
-                key, fingerprint, proposed, self.max_active_jobs
+            if self._closed:
+                raise ValueError("Workspace is shutting down")
+            if self._executor_unavailable or self._unsettled:
+                raise ValueError("Workspace worker state requires recovery; restart the service")
+            proposals = [
+                (
+                    item.key,
+                    item.fingerprint,
+                    {
+                        **item.job,
+                        "operation": operation,
+                        "request_fingerprint": item.fingerprint,
+                        "attempt": 0,
+                    },
+                )
+                for item in submissions
+            ]
+            claims = self.repository.claim_jobs(
+                proposals,
+                self.max_active_jobs,
             )
-            if created:
-                self._active.add(job_id)
-                self._pool.submit(self._execute_work, job_id, work)
-                self.repository.append_audit(_now(), operation, "job", job_id, "queued")
-        return self.repository.get("jobs", job_id)
+            for item, (_, _, proposal), (job_id, created) in zip(
+                submissions, proposals, claims, strict=True
+            ):
+                if created:
+                    active = self._active[job_id] = _ActiveWork(time.monotonic())
+                    try:
+                        active.future = self._pool.submit(self._execute_work, job_id, item.work)
+                    except RuntimeError:
+                        self._executor_unavailable = True
+                        self._active.pop(job_id)
+                        log.exception("Workspace job could not be scheduled: %s", job_id)
+                        try:
+                            self.repository.transition_job(
+                                job_id,
+                                ("queued",),
+                                {
+                                    "status": "interrupted",
+                                    "error": "The worker could not start this job",
+                                    "finished_at": _now(),
+                                },
+                            )
+                        except sqlite3.Error:
+                            self._unsettled.add(job_id)
+                            log.exception(
+                                "Unscheduled workspace job could not be recorded: %s", job_id
+                            )
+                    else:
+                        self._audit_job(job_id, operation, "queued", proposal.get("correlation_id"))
+        return [self.repository.get("jobs", job_id) for job_id, _ in claims]
+
+    def _audit_job(
+        self, job_id: str, operation: str, outcome: str, correlation_id: str | None
+    ) -> None:
+        try:
+            self.repository.append_audit(_now(), operation, "job", job_id, outcome, correlation_id)
+        except sqlite3.Error:
+            log.exception("Workspace audit write failed for job %s", job_id)
 
     def _execute_work(
         self, job_id: str, work: Callable[[str, Callable[[], bool]], dict[str, Any]]
     ) -> None:
         try:
-            started = self.repository.transition_job(job_id, ("queued",), {"status": "running"})
-            if self._is_canceled(job_id) or started is None:
-                raise InterruptedError("Run canceled")
+            self._run_work(job_id, work)
+        except Exception:
+            log.exception("Workspace job state could not be recorded: %s", job_id)
+            with self._lock:
+                self._unsettled.add(job_id)
+        finally:
+            with self._lock:
+                self._active.pop(job_id, None)
+                self._canceled.discard(job_id)
+
+    def _run_work(
+        self, job_id: str, work: Callable[[str, Callable[[], bool]], dict[str, Any]]
+    ) -> None:
+        active = self._active[job_id]
+        try:
+            with self._lock:
+                if job_id in self._canceled:
+                    raise InterruptedError("Run canceled")
+                started_at = time.monotonic()
+                started = self.repository.transition_job(
+                    job_id,
+                    ("queued",),
+                    {
+                        "status": "running",
+                        "attempt": 1,
+                        "started_at": _now(),
+                        "queue_seconds": round(started_at - active.queued_at, 3),
+                    },
+                )
+                if started is None:
+                    return
+                active.started_at = started_at
             result = work(job_id, lambda: self._is_canceled(job_id))
             if self._is_canceled(job_id):
                 raise InterruptedError("Run canceled")
-            changes = {"status": "completed", "result": result, "finished_at": _now()}
-            if self.repository.transition_job(job_id, ("running",), changes) is None:
-                self._finish_cancellation(job_id)
-        except InterruptedError:
-            self.repository.transition_job(
+            changed = self.repository.transition_job(
                 job_id,
-                ("queued", "running", "cancel_requested"),
-                {"status": "canceled", "error": None, "finished_at": _now()},
+                ("running",),
+                {"status": "completed", "result": result, **self._finished(active)},
             )
+            if changed is None:
+                self._finish_cancellation(job_id, active)
+        except InterruptedError:
+            self._finish_cancellation(job_id, active, working=True)
         except Exception as exc:
-            self._fail_work(job_id, exc)
-        finally:
-            with self._lock:
-                self._active.discard(job_id)
-                self._canceled.discard(job_id)
+            self._fail_work(job_id, active, exc)
 
-    def _fail_work(self, job_id: str, exc: Exception) -> None:
+    @staticmethod
+    def _finished(active: _ActiveWork) -> dict[str, Any]:
+        finished = {"finished_at": _now()}
+        if active.started_at is not None:
+            return {**finished, "run_seconds": round(time.monotonic() - active.started_at, 3)}
+        return finished
+
+    def _fail_work(self, job_id: str, active: _ActiveWork, exc: Exception) -> None:
         """Record a failed run in plain words; an unexpected error is logged, not shown."""
         if isinstance(exc, ValueError | TimeoutError | RuntimeError) and str(exc):
             error = str(exc)
         else:
             log.exception("Workspace run failed: %s", job_id)
             error = "The run failed; inspect the server log with this job ID"
-        changes: dict[str, Any] = {"status": "failed", "error": error, "finished_at": _now()}
+        changes: dict[str, Any] = {"status": "failed", "error": error, **self._finished(active)}
         problem = getattr(exc, "problem", None)
         if isinstance(problem, dict):
             changes["problem"] = problem
-        if self.repository.transition_job(job_id, ("running",), changes) is None:
-            self._finish_cancellation(job_id)
+        if self.repository.transition_job(job_id, ("queued", "running"), changes) is None:
+            self._finish_cancellation(job_id, active)
 
-    def _finish_cancellation(self, job_id: str) -> None:
+    def _finish_cancellation(
+        self, job_id: str, active: _ActiveWork, *, working: bool = False
+    ) -> None:
+        statuses = ("queued", "running", "cancel_requested") if working else ("cancel_requested",)
         self.repository.transition_job(
             job_id,
-            ("cancel_requested",),
-            {"status": "canceled", "error": None, "finished_at": _now()},
+            statuses,
+            {"status": "canceled", "error": None, **self._finished(active)},
         )
 
     def history(
@@ -603,17 +710,26 @@ class Workspace:
         limit: int = 100,
         as_of: str | None = None,
         whatif: str | None = None,
+        summary: bool = False,
+        client_projects: list[str] | None = None,
+        role: str | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Runs newest first, filtered, with the cursor of the next page (T-307).
 
         A job written before T-307 has no `domain` label; its result's domain counts.
         `as_of` and `whatif` take `none` for "a normal month" and "no change" (T-310).
         """
-        if cursor is not None and not cursor.isdigit():
-            raise ValueError("Invalid cursor; use the X-Next-Cursor value of the last page")
-        filters: list[tuple[tuple[str, ...], str | None, str]] = []
+        before = None
+        if cursor is not None:
+            if not cursor.isascii() or not cursor.isdigit() or len(cursor) > 19:
+                raise ValueError("Invalid cursor. Use the X-Next-Cursor value of the last page")
+            before = int(cursor)
+            if before > 2**63 - 1:
+                raise ValueError("Invalid cursor. Use the X-Next-Cursor value of the last page")
+        filters: list[tuple[tuple[str, ...], str | None, str]] = [
+            (("$.surface",), WORKSPACE_JOB_SURFACE, WORKSPACE_JOB_SURFACE)
+        ]
         for value, paths, default in (
-            (project, ("$.project_id",), None),
             (scenario, ("$.scenario_id",), None),
             (domain, ("$.domain", "$.result.domain"), "manufacturing"),
             (request, ("$.request", "$.result.request"), None),
@@ -627,14 +743,18 @@ class Workspace:
             "jobs",
             filters=filters,
             created_since=_utc(since) if since is not None else None,
-            before=int(cursor) if cursor is not None else None,
+            before=before,
             limit=limit,
+            job_summary=summary,
+            job_project=project,
+            job_projects=client_projects,
+            job_role=role,
         )
         return rows, None if next_cursor is None else str(next_cursor)
 
     def compare(self, baseline_id: str, candidate_id: str) -> dict[str, Any]:
         """Strict pairwise compare: the first mismatch refuses (ValueError)."""
-        a, b = (self.repository.get("jobs", i) for i in (baseline_id, candidate_id))
+        a, b = (self.job(i) for i in (baseline_id, candidate_id))
         mismatches = self._mismatches(a, b)
         if mismatches:
             raise ValueError(mismatches[0])
@@ -652,7 +772,7 @@ class Workspace:
 
         KeyError when the baseline is missing; ValueError when it is not completed.
         """
-        a = self.repository.get("jobs", baseline_id)
+        a = self.job(baseline_id)
         if a["status"] != "completed":
             raise ValueError("The baseline experiment must be completed")
         rows = []
@@ -665,7 +785,7 @@ class Workspace:
                 "delta": {},
             }
             try:
-                b = self.repository.get("jobs", candidate_id)
+                b = self.job(candidate_id)
                 row["mismatches"] = self._mismatches(a, b)
                 if not row["mismatches"]:
                     row["compared"], row["delta"] = self._pair(a, b)
@@ -934,7 +1054,7 @@ class Workspace:
         """Return bounded embedded evidence; callers never provide filesystem paths."""
         if offset < 0 or limit < 1 or limit > self.max_evidence_rows:
             raise ValueError("Invalid evidence page")
-        job = self.repository.get("jobs", job_id)
+        job = self.job(job_id)
         result = job.get("result")
         evidence: list[Any] = []
         if isinstance(result, dict):

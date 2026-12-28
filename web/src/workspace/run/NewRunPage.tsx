@@ -1,14 +1,19 @@
+import { keys } from "../scope";
 // New run: ask one question of one project (DESIGN.md workspace-process 4.2). Form state,
 // submit and progress live here; the parts draw what they are given.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { EmptyState } from "../../decision/primitives";
+import type { ForecastResults } from "../../process/forecast/types";
+import type { Forecast } from "../../process/types";
+import { WorkspaceLink } from "../WorkspaceLink";
 import {
   ApiError,
   projectsApi,
   runsApi,
   type Project,
   type RunJob,
+  type RunRequest,
   type WhatIf,
 } from "../api";
 import { navigate, routeHref } from "../routes";
@@ -34,21 +39,90 @@ import { StackSwitch } from "./StackSwitch";
 import { StatePicker } from "./StatePicker";
 import { WhatIfPicker } from "./WhatIfPicker";
 
+// The engine stores scenarios. A published forecast instead includes the
+// suggestions that can be selected from its cards.
+type SourceForecast = Pick<ForecastResults, "request" | "inputs"> & {
+  forecast: Forecast | ForecastResults["forecast"];
+};
+
 export function NewRunPage(props: {
   projectId: string | null;
   request?: "forecast";
+  whatif?: string;
+  source?: string;
 }) {
-  const rows = useQuery({ queryKey: ["projects"], queryFn: projectsApi.list });
+  const rows = useQuery({ queryKey: keys.projects, queryFn: projectsApi.list });
   const openId =
     props.projectId ??
     rows.data?.find((r) => r.status === "imported")?.id ??
     rows.data?.[0]?.id ??
     null;
   const project = useQuery({
-    queryKey: ["project", openId],
+    queryKey: keys.project(openId),
     queryFn: () => projectsApi.get(openId!),
     enabled: !!openId,
   });
+  const source = useQuery({
+    queryKey: keys.run(props.source),
+    queryFn: () => runsApi.get<SourceForecast>(props.source!),
+    enabled: !!props.source,
+    retry: false,
+  });
+  if (props.source && source.isPending)
+    return <p role="status">Checking the original forecast…</p>;
+  const original = source.data?.result?.inputs;
+  // The engine identifies a state by date. The workspace keeps its own ID.
+  const inputs =
+    original?.state && source.data?.state_id
+      ? { ...original, state: { ...original.state, id: source.data.state_id } }
+      : original;
+  const forecast = source.data?.result?.forecast;
+  const change = project.data?.whatifs.find((item) => item.id === props.whatif);
+  let issue = "";
+  if ((props.source || props.whatif) && !props.projectId)
+    issue = "The link does not identify the original project.";
+  else if (
+    props.source &&
+    (source.isError ||
+      source.data?.id !== props.source ||
+      source.data?.project !== props.projectId ||
+      source.data.result?.request !== "forecast" ||
+      !props.whatif ||
+      !forecast ||
+      !inputs?.state?.id ||
+      !inputs.config?.version ||
+      !inputs.settings ||
+      ("what_ifs" in forecast &&
+        !forecast.what_ifs.some((item) => item.whatif === props.whatif)))
+  )
+    issue = "The original forecast and change could not be verified.";
+  else if (project.data && props.whatif && !change)
+    issue = "This change is no longer available in this project.";
+  else if (
+    project.data &&
+    inputs &&
+    inputs.config.version !== project.data.imported?.config_version
+  )
+    issue = "The setup has changed since this forecast.";
+  else if (
+    project.data &&
+    inputs &&
+    !project.data.states.some((s) => s.id === inputs.state?.id)
+  )
+    issue = "The original starting state is no longer available.";
+  if (issue)
+    return (
+      <section>
+        <h1>Check the forecast before running</h1>
+        <p role="alert">{issue}</p>
+        <WorkspaceLink
+          className="ws-button"
+          href={routeHref("new-run", { project: props.projectId ?? undefined })}
+        >
+          Start a new run with the current setup
+        </WorkspaceLink>
+      </section>
+    );
   return (
     <section className="ws-page ws-tw" aria-label="New run">
       {(rows.error || project.error) && (
@@ -69,10 +143,18 @@ export function NewRunPage(props: {
       )}
       {project.data && (
         <RunPanel
-          key={`${project.data.id}/${props.request ?? ""}`}
+          key={JSON.stringify([
+            project.data.id,
+            props.request,
+            props.whatif,
+            props.source,
+          ])}
           project={project.data}
           projects={rows.data ?? []}
           request={props.request}
+          change={change}
+          inputs={inputs}
+          source={props.source}
         />
       )}
     </section>
@@ -83,14 +165,22 @@ function RunPanel(props: {
   project: Project;
   projects: { id: string; label: string }[];
   request?: "forecast";
+  change?: WhatIf;
+  inputs?: ForecastResults["inputs"];
+  source?: string;
 }) {
   const { project } = props;
   const cache = useQueryClient();
   const [form, setForm] = useState<RunForm>(() => {
-    const initial = initialForm(project);
-    return props.request
-      ? withRequest(initial, props.request, project)
-      : initial;
+    let initial = initialForm(project);
+    if (props.request || props.change)
+      initial = withRequest(initial, "forecast", project);
+    if (props.change) initial.ticked = [props.change.id];
+    if (props.inputs?.state) {
+      initial.state = props.inputs.state.id;
+      initial.settings = props.inputs.settings;
+    }
+    return initial;
   });
   const [started, setStarted] = useState<RunJob[] | null>(null);
   // The number editor's unsaved edit: typed text by path, its name, ticked or not.
@@ -163,16 +253,28 @@ function RunPanel(props: {
     },
     onError: failed,
   });
+  // A lost response can leave the jobs running. Reuse the exact body, including
+  // the unsaved change ID, until the operator submits different inputs.
+  const lastAttempt = useRef<{ inputs: string; body: RunRequest } | null>(null);
   const submit = useMutation({
     mutationFn: async () => {
+      const inputs = JSON.stringify([
+        project.id,
+        project.imported?.config_version,
+        form,
+        draft?.ticked ? [draft.label, changes] : null,
+      ]);
+      if (lastAttempt.current?.inputs === inputs)
+        return runsApi.submit(project.id, lastAttempt.current.body);
       // An unsaved edit still runs: it goes up unsaved and runs under its id.
       const ticked = draft?.ticked
         ? [...form.ticked, (await makeWhatIf(false)).id]
         : form.ticked;
-      return runsApi.submit(
-        project.id,
-        requestBody({ ...form, ticked }, crypto.randomUUID()),
-      );
+      const body = requestBody({ ...form, ticked }, crypto.randomUUID());
+      if (props.inputs) body.config_version = props.inputs.config.version;
+      if (props.source) body.source_run_id = props.source;
+      lastAttempt.current = { inputs, body };
+      return runsApi.submit(project.id, body);
     },
     onMutate: () => setServerErrors({}),
     onSuccess: (group) => setStarted(group.jobs),
@@ -342,14 +444,18 @@ function RunPanel(props: {
               onRun={() => submit.mutate()}
             />
           )}
-          {submit.error &&
-            !(
-              submit.error instanceof ApiError && submit.error.issues.length
-            ) && (
-              <div className="ws-error" role="alert">
-                {submit.error.message}
-              </div>
-            )}
+          {submit.error && (
+            <div className="ws-error" role="alert">
+              {submit.error.message}
+              {(!(submit.error instanceof ApiError) ||
+                submit.error.status >= 500) && (
+                <p>
+                  Check run history for accepted jobs. Retry here without
+                  changing the inputs to reuse the same request.
+                </p>
+              )}
+            </div>
+          )}
         </aside>
       </div>
     </>

@@ -10,12 +10,14 @@ attribute (`from_attributes`), so this module never imports the execution engine
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
 from twinflow.erp.issues import ErpIssue
-from twinflow.erp.schema import Lineage
+from twinflow.erp.rush_materials import RushMaterialEvidence
+from twinflow.erp.schema import Lineage, SourceInfo
 from twinflow.scheduling import ScheduleIssue
 
 Validity = Literal["provisional"]
@@ -113,6 +115,69 @@ class PortfolioRecord(_Result):
     evidence_kind: Literal["portfolio"] = "portfolio"
 
 
+class CandidateEvidence(_Result):
+    """One candidate's persisted decision evidence, without run-specific timings or IDs."""
+
+    plan_id: str
+    candidate_id: str
+    verified: bool
+    digest: str
+
+
+class PortfolioEvidence(_Result):
+    """Committed ERP source, solver inputs and content checks for one original portfolio."""
+
+    portfolio_id: str
+    problem_id: str
+    problem_digest: str
+    snapshot_digest: str
+    snapshot_schema: str
+    source: SourceInfo
+    as_of: datetime
+    plant_timezone: str
+    profile_digest: str
+    profile_sequence: int | None
+    profile_signed: bool
+    k_table_digest: str | None
+    k_table_sequence: int | None
+    builder_version: str
+    twinflow_version: str
+    ortools_version: str | None
+    calendars_digest: str
+    objective: dict[str, Any]
+    overrides: tuple[dict[str, Any], ...]
+    seed: int
+    budget_seconds: float
+    pipelines: tuple[str, ...] | None
+    candidates: tuple[CandidateEvidence, ...]
+    outcome_digest: str
+    replay_of: str | None = None
+    validity: Validity = "provisional"
+    evidence_kind: Literal["erp_portfolio_lineage/1"] = "erp_portfolio_lineage/1"
+
+
+class RushDateEstimate(_Result):
+    """Planned shop and route completion for the requested quantity."""
+
+    order_id: str
+    item_id: str
+    quantity: float
+    requested_due_at: datetime
+    planned_shop_finish_at: datetime | None = None
+    planned_route_finish_at: datetime | None = None
+    meets_requested_date: bool | None = None
+
+
+class DisplacedCommitment(_Result):
+    """An existing job whose lateness increased against its original shop due date."""
+
+    job_id: str
+    shop_due_at: datetime
+    before_shop_finish_at: datetime
+    after_shop_finish_at: datetime
+    added_lateness_seconds: float
+
+
 class RushRecord(_Result):
     """A stored rush-insert plan by reference, with the due dates TF-003 had to relax."""
 
@@ -121,6 +186,11 @@ class RushRecord(_Result):
     status: str
     verified: bool
     relaxations: tuple[dict[str, Any], ...]
+    previous_plan_id: str | None = None
+    date_estimate: RushDateEstimate | None = None
+    material_evidence: RushMaterialEvidence | None = None
+    displaced_commitments: tuple[DisplacedCommitment, ...] = ()
+    issues: tuple[ScheduleIssue, ...] = ()
     validity: Validity = "provisional"
     evidence_kind: Literal["rush_insert"] = "rush_insert"
 

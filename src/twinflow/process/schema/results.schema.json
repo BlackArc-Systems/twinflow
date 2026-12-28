@@ -1670,6 +1670,9 @@
             }
           ]
         },
+        "status": {
+          "enum": ["no_due_date", "not_done", "late", "at_risk", "on_time"]
+        },
         "days_late": {
           "$ref": "#/$defs/DaysLate"
         }
@@ -1693,10 +1696,10 @@
       "title": "DaysLate",
       "properties": {
         "p50": {
-          "type": "number"
+          "type": ["number", "null"]
         },
         "p90": {
-          "type": "number"
+          "type": ["number", "null"]
         }
       },
       "required": [

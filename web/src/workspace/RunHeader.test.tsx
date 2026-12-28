@@ -90,21 +90,21 @@ describe("RunHeader facts (4.5)", () => {
       />,
     );
     const words = text(html);
-    expect(words).not.toContain("Export HTML");
+    expect(words).not.toContain("Export JSON");
     const doneHtml = renderToStaticMarkup(
       <RunHeader
         job={job(read("workspace-process/example.forecast.json"))}
         question="forecast"
       />,
     );
-    expect(text(doneHtml)).toContain("Export HTML");
+    expect(text(doneHtml)).toContain("Export JSON");
     expect(text(doneHtml)).not.toContain("Running");
     expect(words).toContain("← Run history");
     expect(words).toContain("Forecast");
     expect(words).toContain("Running");
     expect(words).toContain("Run again with a change");
     expect(words).toContain("Compare with…");
-    expect(doneHtml).toContain('href="/api/workspace/jobs/r-0116/export"');
+    expect(doneHtml).not.toContain('href="/api/workspace/jobs/r-0116/export"');
     expect(html).toContain(
       'href="?page=history&amp;project=acme-blanket-orders"',
     );

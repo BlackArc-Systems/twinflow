@@ -22,24 +22,27 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from twinflow.application._planning_models import (
     BuildRecord,
+    DisplacedCommitment,
     MenuRecord,
     MenuRow,
     PlanAssignment,
     PlanPage,
     PlanStatus,
     PortfolioRecord,
+    RushDateEstimate,
     RushRecord,
 )
 from twinflow.application.planning_artifacts import Provenance
 from twinflow.application.portfolio_port import CandidateLike, PortfolioResultLike
-from twinflow.erp.build import BuildResult
+from twinflow.erp.build import BuildResult, RushOrder
 from twinflow.erp.calendars import horizon_seconds
 from twinflow.erp.profile import PlanningProfile
+from twinflow.erp.rush_materials import interpret_rush_materials
 from twinflow.erp.schema import ErpSnapshot, Lineage
 from twinflow.scheduling import (
     Assignment,
@@ -53,6 +56,10 @@ from twinflow.scheduling import (
     SolveRequest,
     SolveResult,
 )
+from twinflow.scheduling.verifier import TOLERANCE
+
+if TYPE_CHECKING:
+    from twinflow.application.plan_source import ReconstructedPlan
 
 RecordRow = tuple[str, str, dict[str, Any]]
 """`(kind, id, body)` of one record to store."""
@@ -67,6 +74,7 @@ class StoredProblem:
     problem_id: str
     problem_digest: str
     snapshot_digest: str
+    builder_version: str
     request: SolveRequest
     profile: PlanningProfile
     lineage_index: dict[str, Any]
@@ -79,6 +87,7 @@ class StoredProblem:
             problem_id=str(record["problem_id"]),
             problem_digest=str(record["problem_digest"]),
             snapshot_digest=str(record["snapshot_digest"]),
+            builder_version=str(record["builder_version"]),
             request=SolveRequest.model_validate(record["request"]),
             profile=PlanningProfile.model_validate(record["profile"]),
             lineage_index=dict(record["lineage_index"]),
@@ -157,11 +166,6 @@ def capacity_issues(
 ) -> list[dict[str, Any]]:
     """One soft `capacity_beyond_horizon` per job whose planned end is past the window."""
     window = horizon_seconds(problem.profile.erp.horizon_days)
-    ends: dict[str, float] = {}
-    for assignment in schedule.assignments:
-        job_id = job_of.get(assignment.operation_id)
-        if job_id is not None:
-            ends[job_id] = max(ends.get(job_id, assignment.end), assignment.end)
     return [
         {
             "code": "capacity_beyond_horizon",
@@ -170,9 +174,18 @@ def capacity_issues(
             "lineage": problem.lineage_index.get(job_id),
             "message": "job finishes after the planning window; capacity in it is short",
         }
-        for job_id, end in sorted(ends.items())
+        for job_id, end in sorted(_finish_times(schedule, job_of).items())
         if end > window
     ]
+
+
+def _finish_times(schedule: Schedule, job_of: Mapping[str, str]) -> dict[str, float]:
+    ends: dict[str, float] = {}
+    for assignment in schedule.assignments:
+        job_id = job_of.get(assignment.operation_id)
+        if job_id is not None:
+            ends[job_id] = max(ends.get(job_id, assignment.end), assignment.end)
+    return ends
 
 
 def _assignments(schedule: Schedule, job_of: Mapping[str, str]) -> list[dict[str, Any]]:
@@ -312,23 +325,41 @@ def rush_records(
     result: SolveResult,
     rush_job: Job,
     origin: Mapping[str, Any],
+    *,
+    source: ReconstructedPlan,
+    rush: RushOrder,
+    snapshot: ErpSnapshot,
 ) -> tuple[RushRecord, list[RecordRow]]:
     """The summary and the one `plans` record of a rush insertion."""
     schedule = result.schedule.model_dump(mode="json", exclude={"assignments"})
-    job_of = job_index(problem.request, (rush_job,))
+    jobs = source.compiled.problem.jobs
+    job_of = {op.id: job.id for job in (*jobs, rush_job) for op in job.operations}
+    as_of = snapshot.as_of
+    after = _finish_times(result.schedule, job_of) if result.verified else {}
+    date_estimate = _rush_date_estimate(rush, rush_job, after.get(rush_job.id), as_of)
+    displaced = _displaced_commitments(
+        jobs, _finish_times(source.schedule, job_of), after, as_of.astimezone(UTC)
+    )
     summary = RushRecord(
         plan_id=plan_id,
         problem_id=problem.problem_id,
         status=result.schedule.status,
         verified=result.verified,
         relaxations=tuple(schedule.get("relaxations", ())),
+        previous_plan_id=source.plan_id,
+        issues=result.issues[:MAX_REPORTED_ISSUES],
+        date_estimate=date_estimate,
+        material_evidence=interpret_rush_materials(
+            snapshot, rush, snapshot_digest=problem.snapshot_digest
+        ),
+        displaced_commitments=displaced,
     )
     body = {
         **_plan_body(problem, plan_id, origin),
         "evidence_kind": "rush_insert",
         "schedule": schedule,
         "assignments": _assignments(result.schedule, job_of),
-        "overtime_seconds": overtime_seconds(problem.request, result.schedule),
+        "overtime_seconds": overtime_seconds(source.request, result.schedule),
         "objective_values": objective_values(result.objective_values),
         "verified": result.verified,
         "issues": [*_issues(result.issues), *capacity_issues(problem, result.schedule, job_of)],
@@ -337,6 +368,52 @@ def rush_records(
         "summary": summary.model_dump(mode="json"),
     }
     return summary, [("plans", plan_id, body)]
+
+
+def _rush_date_estimate(
+    rush: RushOrder, job: Job, completion: float | None, as_of: datetime
+) -> RushDateEstimate:
+    requested = rush.due.astimezone(UTC)
+    estimate = RushDateEstimate(
+        order_id=rush.order_id,
+        item_id=rush.item_id,
+        quantity=rush.quantity,
+        requested_due_at=requested,
+    )
+    if completion is None or job.due is None:
+        return estimate
+    # The builder subtracts the trailing outside lead from the shop due date.
+    delta = completion - job.due
+    return estimate.model_copy(
+        update={
+            "planned_shop_finish_at": as_of.astimezone(UTC) + timedelta(seconds=completion),
+            "planned_route_finish_at": requested + timedelta(seconds=delta),
+            "meets_requested_date": delta <= TOLERANCE,
+        }
+    )
+
+
+def _displaced_commitments(
+    jobs: Sequence[Job], before: Mapping[str, float], after: Mapping[str, float], as_of: datetime
+) -> tuple[DisplacedCommitment, ...]:
+    impacts = []
+    for job in jobs:
+        due = job.due
+        if due is None or job.id not in before or job.id not in after:
+            continue
+        old_finish, new_finish = before[job.id], after[job.id]
+        added = max(0.0, new_finish - due) - max(0.0, old_finish - due)
+        if added > TOLERANCE:
+            impacts.append(
+                DisplacedCommitment(
+                    job_id=job.id,
+                    shop_due_at=as_of + timedelta(seconds=due),
+                    before_shop_finish_at=as_of + timedelta(seconds=old_finish),
+                    after_shop_finish_at=as_of + timedelta(seconds=new_finish),
+                    added_lateness_seconds=added,
+                )
+            )
+    return tuple(sorted(impacts, key=lambda impact: impact.job_id))
 
 
 def previous_plan(plan: Mapping[str, Any]) -> PreviousPlan:

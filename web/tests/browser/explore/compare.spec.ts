@@ -1,3 +1,4 @@
+import { screenshotPath } from "../screenshots";
 import { expect, test, type Page } from "@playwright/test";
 import type { ViteDevServer } from "vite";
 import { startFixtures } from "../fixtures";
@@ -73,7 +74,7 @@ for (const width of [1280, 820]) {
       await open(page);
       await expect(page.getByRole("status")).toBeVisible();
       await page.screenshot({
-        path: `tests/browser/__screens__/compare-${width}-${scheme}.png`,
+        path: screenshotPath(`compare-${width}-${scheme}.png`),
         fullPage: true,
       });
     });

@@ -5,10 +5,12 @@ from __future__ import annotations
 import builtins
 import json
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeVar, cast
+
+_T = TypeVar("_T")
 
 # Fixed literals only; never caller input (they are interpolated into ALTER TABLE).
 _TOOL_AUDIT_COLUMNS = (
@@ -27,6 +29,15 @@ _AUDIT_FIELDS = (
     "correlation_id",
     *(column for column, _ in _TOOL_AUDIT_COLUMNS),
 )
+_JOB_SUMMARY_BODY = """
+json_set(json_remove(body, '$.result'), '$.result', json_object(
+    'headline', json_extract(body, '$.result.headline'),
+    'level', json_extract(body, '$.result.level'),
+    'config_version', json_extract(body, '$.result.config_version'),
+    'verdict', json_object('sentence', json_extract(body, '$.result.verdict.sentence')),
+    'forecast', json_object('headline', json_extract(body, '$.result.forecast.headline'))
+))
+"""
 
 
 class WorkspaceRepository:
@@ -47,6 +58,11 @@ class WorkspaceRepository:
                 "CREATE TABLE IF NOT EXISTS records ("
                 "kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, "
                 "created INTEGER PRIMARY KEY AUTOINCREMENT, UNIQUE(kind,id))"
+            )
+            db.execute("CREATE INDEX IF NOT EXISTS records_kind_created ON records(kind, created)")
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS records_kind_project_created "
+                "ON records(kind, json_extract(body,'$.project_id'), created)"
             )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS requests ("
@@ -107,6 +123,74 @@ class WorkspaceRepository:
             raise KeyError(record_id)
         return cast(dict[str, Any], json.loads(row[0]))
 
+    def publish_once(self, kind: str, record_id: str, payload: dict[str, Any]) -> None:
+        """Publish content-addressed evidence. An identical concurrent publish is safe."""
+        try:
+            existing = self.get(kind, record_id)
+        except KeyError:
+            try:
+                self.create(kind, record_id, payload)
+                return
+            except ValueError as exc:
+                try:
+                    existing = self.get(kind, record_id)
+                except KeyError:
+                    raise exc from None
+        if existing != payload:
+            raise ValueError("An immutable record already exists with different content")
+
+    def publish_artifact(
+        self,
+        kind: str,
+        pointer_kind: str,
+        build: Callable[[int], tuple[str, dict[str, Any], dict[str, Any], _T]],
+    ) -> _T:
+        """Allocate, append, and activate one artifact under a single write transaction."""
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            count = db.execute("SELECT COUNT(*) FROM records WHERE kind=?", (kind,)).fetchone()[0]
+            if count >= self.max_records_per_kind:
+                raise ValueError("Workspace record quota reached")
+            pointers, exists = db.execute(
+                "SELECT COUNT(*), COUNT(CASE WHEN id = ? THEN 1 END) FROM records WHERE kind=?",
+                (kind, pointer_kind),
+            ).fetchone()
+            if not exists and pointers >= self.max_records_per_kind:
+                raise ValueError("Workspace record quota reached")
+            record_id, record, pointer, result = build(count + 1)
+            db.execute(
+                "INSERT INTO records(kind,id,body) VALUES(?,?,?)",
+                (kind, record_id, json.dumps(record, allow_nan=False)),
+            )
+            db.execute(
+                "INSERT INTO records(kind,id,body) VALUES(?,?,?) "
+                "ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body",
+                (pointer_kind, kind, json.dumps(pointer, allow_nan=False)),
+            )
+            return result
+
+    def active_artifact(
+        self,
+        kind: str,
+        pointer_kind: str,
+        record_id: Callable[[int], str],
+    ) -> tuple[int, dict[str, Any] | None, dict[str, Any] | None]:
+        """Read the pointer and expected newest record from one SQLite snapshot."""
+        with self._connection() as db:
+            db.execute("BEGIN")
+            count = db.execute("SELECT COUNT(*) FROM records WHERE kind=?", (kind,)).fetchone()[0]
+            pointer = db.execute(
+                "SELECT body FROM records WHERE kind=? AND id=?", (pointer_kind, kind)
+            ).fetchone()
+            record = db.execute(
+                "SELECT body FROM records WHERE kind=? AND id=?", (kind, record_id(count))
+            ).fetchone()
+        return (
+            count,
+            json.loads(pointer[0]) if pointer is not None else None,
+            json.loads(record[0]) if record is not None else None,
+        )
+
     def list(self, kind: str, limit: int = 100) -> list[dict[str, Any]]:
         """Newest first, with an explicit result bound."""
         with self._connection() as db:
@@ -116,6 +200,19 @@ class WorkspaceRepository:
             ).fetchall()
         return [cast(dict[str, Any], json.loads(row[0])) for row in rows]
 
+    def check_readable(self) -> None:
+        """Probe the workspace schema without loading an artifact or full job record."""
+        with self._connection() as db:
+            db.execute("SELECT id FROM records LIMIT 1").fetchone()
+
+    def job_counts(self) -> dict[str, int]:
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT json_extract(body, '$.status') AS status, COUNT(*) "
+                "FROM records WHERE kind='jobs' GROUP BY status"
+            ).fetchall()
+        return {str(status): int(count) for status, count in rows}
+
     def page(
         self,
         kind: str,
@@ -124,6 +221,10 @@ class WorkspaceRepository:
         created_since: str | None = None,
         before: int | None = None,
         limit: int = 100,
+        job_summary: bool = False,
+        job_project: str | None = None,
+        job_projects: Sequence[str] | None = None,
+        job_role: str | None = None,
     ) -> tuple[builtins.list[dict[str, Any]], int | None]:
         """Newest first, filtered, and paged by insertion order.
 
@@ -144,10 +245,33 @@ class WorkspaceRepository:
             terms = ",".join(["json_extract(body,?)"] * len(paths) + ["?"])
             clauses.append(f"coalesce({terms})=?")
             parameters += [*paths, default, value]
+        if job_project is not None:
+            clauses.append("json_extract(body,'$.project_id') = ?")
+            parameters.append(job_project)
+        if job_projects is not None:
+            clauses.append("json_extract(body,'$.project_id') IN (SELECT value FROM json_each(?))")
+            parameters.append(json.dumps(list(job_projects)))
+        if job_role is not None:
+            clauses.append(
+                "json_extract(body,'$.domain')='process' "
+                "AND json_extract(body,'$.result.scenarios[0].status')='ok' "
+                "AND EXISTS (SELECT 1 FROM json_each(body,'$.result.scenarios[0].resources') r "
+                "WHERE r.type='object' AND json_extract(r.value,'$.kind') IN ('staff','part_time') "
+                "AND tf_role_label(json_extract(r.value,'$.label'))=?)"
+            )
+            parameters.append(job_role)
         bounded = max(1, min(limit, 1000))
+        body = _JOB_SUMMARY_BODY if kind == "jobs" and job_summary else "body"
         with self._connection() as db:
+            if job_role is not None:
+                db.create_function(
+                    "tf_role_label",
+                    1,
+                    lambda label: f"role:{label.lower()}" if isinstance(label, str) else None,
+                    deterministic=True,
+                )
             rows = db.execute(
-                "SELECT created,body FROM records WHERE "  # noqa: S608 - fixed fragments only
+                f"SELECT created,{body} FROM records WHERE "  # noqa: S608 - fixed fragments only
                 + " AND ".join(clauses)
                 + " ORDER BY created DESC LIMIT ?",
                 (*parameters, bounded + 1),
@@ -175,35 +299,68 @@ class WorkspaceRepository:
             if result.rowcount != 1:
                 raise KeyError(record_id)
 
+    def remove_operation_view(self, view_id: str, caller_id: str) -> bool:
+        """Only the authenticated owner can remove a saved Operations filter."""
+        with self._connection() as db:
+            result = db.execute(
+                "DELETE FROM records WHERE kind='operation_views' AND id=? "
+                "AND json_extract(body,'$.caller_id')=?",
+                (view_id, caller_id),
+            )
+            return result.rowcount == 1
+
     def claim_job(
         self, key: str, digest: str, job: dict[str, Any], max_active_jobs: int = 4
     ) -> tuple[str, bool]:
         """Atomically replay a claim or admit a new job under the durable queue bound."""
+        return self.claim_jobs([(key, digest, job)], max_active_jobs)[0]
+
+    def claim_jobs(
+        self, claims: Sequence[tuple[str, str, dict[str, Any]]], max_active_jobs: int
+    ) -> builtins.list[tuple[str, bool]]:
+        """Admit all new members in one transaction, or leave every claim unchanged."""
+        if len({key for key, _, _ in claims}) != len(claims):
+            raise ValueError("A job group cannot repeat a request key")
         with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT digest,job_id FROM requests WHERE key=?", (key,)).fetchone()
-            if row:
-                if row[0] != digest:
-                    raise ValueError("Request key was used with different inputs")
-                return str(row[1]), False
+            outcomes: builtins.list[tuple[str, bool]] = []
+            pending = []
+            for key, digest, job in claims:
+                row = db.execute(
+                    "SELECT digest,job_id FROM requests WHERE key=?", (key,)
+                ).fetchone()
+                if row is None:
+                    pending.append((key, digest, job))
+                    outcomes.append((str(job["id"]), True))
+                else:
+                    if row[0] != digest:
+                        raise ValueError("Request key was used with different inputs")
+                    outcomes.append((str(row[1]), False))
+            if not pending:
+                return outcomes
             total = db.execute("SELECT COUNT(*) FROM records WHERE kind='jobs'").fetchone()
-            if total is not None and total[0] >= self.max_records_per_kind:
+            if total is not None and total[0] + len(pending) > self.max_records_per_kind:
                 raise ValueError("Workspace record quota reached")
             active = db.execute(
                 "SELECT COUNT(*) FROM records WHERE kind='jobs' "
                 "AND json_extract(body, '$.status') IN ('queued','running','cancel_requested')"
             ).fetchone()
-            if active is not None and int(active[0]) >= max_active_jobs:
+            if len(pending) > max_active_jobs:
+                raise ValueError(
+                    f"This workspace can admit at most {max_active_jobs} jobs per group"
+                )
+            if active is not None and int(active[0]) + len(pending) > max_active_jobs:
                 raise ValueError("Workspace compute queue is full; wait for an existing job")
-            job_id = str(job["id"])
-            db.execute(
-                "INSERT INTO records(kind,id,body) VALUES(?,?,?)",
-                ("jobs", job_id, json.dumps(job, allow_nan=False)),
-            )
-            db.execute(
-                "INSERT INTO requests(key,digest,job_id) VALUES(?,?,?)", (key, digest, job_id)
-            )
-        return job_id, True
+            for key, digest, job in pending:
+                job_id = str(job["id"])
+                db.execute(
+                    "INSERT INTO records(kind,id,body) VALUES(?,?,?)",
+                    ("jobs", job_id, json.dumps(job, allow_nan=False)),
+                )
+                db.execute(
+                    "INSERT INTO requests(key,digest,job_id) VALUES(?,?,?)", (key, digest, job_id)
+                )
+        return outcomes
 
     def find_request_claim(self, key: str) -> tuple[str, str] | None:
         """The `(input digest, result id)` claimed under `key`, or None when unclaimed."""
@@ -276,29 +433,24 @@ class WorkspaceRepository:
             return job
 
     def recover_jobs(self, finished_at: str) -> int:
-        """Resolve nonterminal jobs left by the previous owning process."""
-        recovered = 0
+        """Resolve every nonterminal job left by the previous owner in one transaction."""
         with self._connection() as db:
-            rows = db.execute(
-                "SELECT body FROM records WHERE kind='jobs' AND "
-                "json_extract(body, '$.status') IN ('queued','running','cancel_requested')"
-            ).fetchall()
-        for row in rows:
-            job = json.loads(row[0])
-            status = str(job.get("status"))
-            if status in ("queued", "running"):
-                changes: dict[str, Any] = {
-                    "status": "interrupted",
-                    "error": "Service restarted before result publication",
-                    "finished_at": finished_at,
-                }
-            elif status == "cancel_requested":
-                changes = {"status": "canceled", "error": None, "finished_at": finished_at}
-            else:
-                continue
-            if self.transition_job(str(job["id"]), (status,), changes) is not None:
-                recovered += 1
-        return recovered
+            recovered = db.execute(
+                """
+                UPDATE records SET body=json_set(
+                    body,
+                    '$.status', CASE json_extract(body, '$.status')
+                        WHEN 'cancel_requested' THEN 'canceled' ELSE 'interrupted' END,
+                    '$.error', CASE json_extract(body, '$.status')
+                        WHEN 'cancel_requested' THEN NULL ELSE ? END,
+                    '$.finished_at', ?
+                )
+                WHERE kind='jobs'
+                  AND json_extract(body, '$.status') IN ('queued','running','cancel_requested')
+                """,
+                ("Service restarted before result publication", finished_at),
+            )
+            return recovered.rowcount
 
     def append_audit(
         self,
@@ -308,13 +460,15 @@ class WorkspaceRepository:
         object_id: str,
         outcome: str,
         correlation_id: str | None = None,
+        *,
+        caller_id: str | None = None,
     ) -> None:
         """Append one bounded service operation record."""
         with self._connection() as db:
             db.execute(
                 "INSERT INTO audit_events"
-                "(occurred_at,operation,object_kind,object_id,outcome,correlation_id) "
-                "VALUES(?,?,?,?,?,?)",
+                "(occurred_at,operation,object_kind,object_id,outcome,correlation_id,caller_id) "
+                "VALUES(?,?,?,?,?,?,?)",
                 (
                     occurred_at,
                     operation[:80],
@@ -322,6 +476,7 @@ class WorkspaceRepository:
                     object_id[:256],
                     outcome[:80],
                     correlation_id,
+                    caller_id,
                 ),
             )
 

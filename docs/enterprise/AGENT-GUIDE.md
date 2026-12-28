@@ -109,7 +109,7 @@ Raw routes are `GET /api/workspace/capabilities`, `GET /schema`, `POST /drafts`,
 
 ## MCP
 
-The MCP server exposes 44 tools. Both transports serve the same catalogue through the same guard (authorization, rate limits, idempotency, audit, result-size cap), so a tool behaves the same on either. MCP does not expose approval or delivery; operators use API routes with the fixed dry-run sink.
+The MCP server exposes a catalogue of tools. Both transports serve the same catalogue through the same guard (authorization, rate limits, idempotency, audit, result-size cap), so a tool behaves the same on either. MCP does not expose approval or delivery; operators use API routes with the fixed dry-run sink.
 
 ### Transports
 
@@ -181,6 +181,7 @@ Generated from the tool catalogue (`twinflow.mcp.catalogue.CATALOGUE`). A `read_
 | `compare` | read_only | read | yes | no |
 | `get_planning_profile` | read_only | read | yes | no |
 | `get_k_table` | read_only | read | yes | no |
+| `get_operational_snapshot` | read_only | read | yes | no |
 | `build_problem_from_erp` | state_modifying | plan | yes | no |
 | `solve_portfolio` | state_modifying | plan | yes | no |
 | `resolve_with_overrides` | state_modifying | plan | yes | no |

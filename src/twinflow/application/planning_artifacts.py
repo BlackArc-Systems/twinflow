@@ -60,7 +60,12 @@ class ArtifactSource(Protocol):
     """The verified reads the planning service needs; `SignedArtifactStore` is one."""
 
     def get(
-        self, kind: ArtifactKind, digest: str, model: type[ModelT]
+        self,
+        kind: ArtifactKind,
+        digest: str,
+        model: type[ModelT],
+        *,
+        sequence: int | None = None,
     ) -> tuple[ModelT, ArtifactRef]:
         """A named, verified version; `KeyError` when no stored version has `digest`."""
         ...
@@ -151,7 +156,12 @@ class PlanningArtifacts:
         return profile, self._with_k_table(provenance, self.k_table())
 
     def for_solve(
-        self, provenance: Provenance, stored: PlanningProfile, solved: SchedulingProfile
+        self,
+        provenance: Provenance,
+        stored: PlanningProfile,
+        solved: SchedulingProfile,
+        *,
+        replay: Provenance | None = None,
     ) -> tuple[Provenance, object | None]:
         """Re-verify a stored problem's profile; the plan provenance and the `k_lookup`.
 
@@ -161,10 +171,11 @@ class PlanningArtifacts:
         if solved != stored.scheduling:
             raise ArtifactSignatureInvalid("the problem's request profile is not its profile")
         if provenance.profile_signed:
-            self._verify_signed(provenance.profile_digest, stored)
+            sequence = replay.profile_sequence if replay is not None else None
+            self._verify_signed(provenance.profile_digest, stored, sequence=sequence)
         elif not self._local_mode:
             raise ArtifactSignatureInvalid("an unsigned problem is solvable in local mode only")
-        k_table = self.k_table()
+        k_table = self.k_table() if replay is None else self._recorded_k_table(replay)
         return self._with_k_table(provenance, k_table), k_table.k_lookup
 
     def k_table(self) -> KTableUse:
@@ -179,6 +190,21 @@ class PlanningArtifacts:
         lookup = k_lookup_for(table) if model is not None else None
         return KTableUse(k_lookup=lookup, digest=ref.digest, sequence=ref.sequence)
 
+    def _recorded_k_table(self, provenance: Provenance) -> KTableUse:
+        digest = provenance.k_table_digest
+        if digest is None:
+            return KTableUse()
+        model = load_k_table_model()
+        if self._store is None or model is None or provenance.k_table_sequence is None:
+            raise ArtifactSignatureInvalid("the recorded K-table cannot be verified and loaded")
+        try:
+            table, ref = self._store.get(
+                K_TABLES, digest, model, sequence=provenance.k_table_sequence
+            )
+        except KeyError:
+            raise ArtifactSignatureInvalid("the recorded K-table is gone") from None
+        return KTableUse(k_lookup=k_lookup_for(table), digest=ref.digest, sequence=ref.sequence)
+
     def _named_profile(self, digest: str) -> tuple[PlanningProfile, Provenance]:
         if self._store is None:
             if not self._local_mode:
@@ -190,11 +216,13 @@ class PlanningArtifacts:
             raise NotFound("No stored planning profile has that digest") from None
         return profile, Provenance(ref.digest, ref.sequence, True)
 
-    def _verify_signed(self, digest: str, stored: PlanningProfile) -> None:
+    def _verify_signed(
+        self, digest: str, stored: PlanningProfile, *, sequence: int | None = None
+    ) -> None:
         if self._store is None:
             raise ArtifactSignatureInvalid("a signed problem needs the artifact store")
         try:
-            _redigested(*self._store.get(PROFILES, digest, PlanningProfile))
+            _redigested(*self._store.get(PROFILES, digest, PlanningProfile, sequence=sequence))
         except KeyError:
             raise ArtifactSignatureInvalid("the problem's signed profile is gone") from None
         if profile_digest(stored) != digest:

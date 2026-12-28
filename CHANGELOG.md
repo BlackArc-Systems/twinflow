@@ -6,6 +6,27 @@ All notable changes to twinflow are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0]: 2026-12-28
+
+The repository moved to [BlackArc-Systems/twinflow](https://github.com/BlackArc-Systems/twinflow). Old `joshuamschultz/twin-flow` links redirect.
+The plastics-molding showcase now prints the same line count on macOS and Linux, so a rebuild changes nothing.
+
+### Unified workspace and enterprise planning
+
+- **Workspace:** one workspace shell with project context, saved views, a scenario library,
+  in-app help and a schedule editor. The web API client is split into one client per area.
+- **Demand and forecasts:** demand forecasts and forecast calibration, with workspace views
+  for forecast risks and scenario forecasts.
+- **Rush orders and materials:** a rush assessment and a material check for ERP plans, with
+  an ERP portfolio view.
+- **Operations views:** saved operation views through the service and the workspace.
+- **Backup:** workspace backup and restore covers the new planning and forecast records.
+- **Support matrix:** [SUPPORT-MATRIX.md](docs/enterprise/SUPPORT-MATRIX.md) states what 0.5.0
+  supports, and [CLIENT-RECIPES.md](docs/enterprise/CLIENT-RECIPES.md) shows the same job
+  through CLI, REST, the Python SDK and MCP.
+- **Release checks:** smoke scripts for the wheel, the starter project, client replay and the
+  release, plus a planner benchmark and a workspace size budget.
+
 ### TF-006: state layer, drop-in rules and decision reports
 
 This block covers the TF-006 work. It is the first release where a plant's rules, views and

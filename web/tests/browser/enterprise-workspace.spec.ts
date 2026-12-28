@@ -86,7 +86,7 @@ test("overview reports unavailable records and fits a phone viewport", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.route("**/api/workspace/jobs?limit=6", (route) =>
+  await page.route("**/api/workspace/jobs?limit=6&summary=true", (route) =>
     route.fulfill({ status: 503, json: { detail: "Unavailable" } }),
   );
   await page.goto(WEB);
@@ -101,4 +101,13 @@ test("overview reports unavailable records and fits a phone viewport", async ({
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
+  const menu = page.getByRole("button", { name: "Workspace menu" });
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+  await menu.click();
+  await expect(
+    page.getByRole("button", { name: "Scheduling", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
 });

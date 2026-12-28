@@ -94,10 +94,12 @@ def _roles(docs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         for r in today["resources"]:
             if r["kind"] not in ("staff", "part_time"):
                 continue
+            label = r["label"].lower()
+            scoped = "source_resource_id" in r
             role = roles.setdefault(
-                r["label"].lower(),
+                label,
                 {
-                    "id": r["id"],
+                    "id": f"role:{label}" if scoped else r["id"],
                     "label": r["label"],
                     "people": 0.0,
                     "hours_per_month": 0.0,
@@ -110,9 +112,10 @@ def _roles(docs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
             role["hours_per_month"] += r["hours_per_month"]
             role["hours_free_per_month"] += r["hours_free_per_month"] or 0
             role["cost_per_month"] += r["cost_per_month"]
-            role["by_process"].append(
-                {"process": doc["about"]["process"]["id"], "hours": r["hours_per_month"]}
-            )
+            source = {"process": doc["about"]["process"]["id"], "hours": r["hours_per_month"]}
+            if scoped:
+                source.update(resource=r["id"], resource_id=r["source_resource_id"])
+            role["by_process"].append(source)
     out = []
     for role in roles.values():
         free = role["hours_free_per_month"]

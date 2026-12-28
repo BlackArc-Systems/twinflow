@@ -1,6 +1,7 @@
+import { screenshotPath } from "../screenshots";
 import { expect, test } from "@playwright/test";
 import type { ViteDevServer } from "vite";
-import { fullModel, openFixture, SCREENS, startFixtures } from "../fixtures";
+import { fullModel, openFixture, startFixtures } from "../fixtures";
 
 let server: ViteDevServer;
 let url: string;
@@ -33,12 +34,12 @@ test("set day 9: the pick lane tells the colour change and 7 of 12 out", async (
   await expect(page.locator("[data-frame='9']")).toHaveCount(2);
 
   await page.screenshot({
-    path: `${SCREENS}replay-lanes-1280-light.png`,
+    path: screenshotPath(`replay-lanes-1280-light.png`),
     fullPage: true,
   });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.screenshot({
-    path: `${SCREENS}replay-lanes-1280-dark.png`,
+    path: screenshotPath(`replay-lanes-1280-dark.png`),
     fullPage: true,
   });
 });
@@ -136,12 +137,12 @@ test("lanes sit side by side at 1280 and stack at 820", async ({ page }) => {
   );
   expect(overflow).toBeLessThanOrEqual(0);
   await page.screenshot({
-    path: `${SCREENS}replay-lanes-820-light.png`,
+    path: screenshotPath(`replay-lanes-820-light.png`),
     fullPage: true,
   });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.screenshot({
-    path: `${SCREENS}replay-lanes-820-dark.png`,
+    path: screenshotPath(`replay-lanes-820-dark.png`),
     fullPage: true,
   });
 });

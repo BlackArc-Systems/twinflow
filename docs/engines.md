@@ -142,9 +142,14 @@ used. If you leave out `horizon`, the engine's `horizon` attribute is used.
 
 1. Looks for the four methods. A missing one is named.
 2. Builds the engine from the capsule's `model:` block.
-3. Runs one short episode with random actions (up to `experiment.checker.samples`, 200 steps).
+3. Runs one short episode with seeded random actions (up to `experiment.checker.samples`, 200
+   steps by default).
 4. Tests each result: `start` returns a `Snapshot`, `actions` returns a non-empty list of text,
-   `step` returns a `Move`, `done` returns `True` or `False`.
+   `step` returns a `Move` that links the current and next snapshots, and `done` returns `True`
+   or `False`.
+5. Restarts the same instance with the same seed and compares up to five moves, including their
+   actions, events, and ledgers. When it has a move, it also restarts from the first saved
+   snapshot and checks that the engine resumes at that state.
 
 Each problem names the file and the line, and says how to fix it:
 
@@ -155,6 +160,12 @@ error: engines/bakery.py line 14: The Engine class has no done method. Fix: Add 
 
 A project with a broken engine does not open. The check also runs the policy files in the
 project on states from the engine.
+
+This local check samples engine behavior. To test a continuation against an uninterrupted run,
+repeat the same actions after a saved snapshot and compare the moves. The bakery starter derives
+its demand from the episode seed and period so the same run can continue at that point. External
+provider qualification also needs engine-specific fixtures for supported constraints, execution
+limits, and source-to-result reconciliation.
 
 ## Using it
 

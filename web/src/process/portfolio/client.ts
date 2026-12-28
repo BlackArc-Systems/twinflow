@@ -6,11 +6,14 @@ import type {
   Portfolio,
   ProcessRowFailed,
   ProcessRowOk,
+  RoleRow,
 } from "../types";
 
 /** Where a row came from in the workspace. */
 export type RowSource = {
   project?: string | null;
+  /** Canvas identifier within the owning project. */
+  process_id?: string;
   run_id?: string | null;
   run_at?: string | null;
   setup_label?: string | null;
@@ -33,8 +36,17 @@ export type WsProcessRow = (
   RowSource;
 
 export type WsChangeRow = ChangeRow & {
+  id?: string;
+  process_id?: string;
   run_id?: string | null;
   stale?: boolean;
+};
+
+export type WsRoleRow = Omit<RoleRow, "by_process"> & {
+  by_process: (RoleRow["by_process"][number] & {
+    resource?: string;
+    resource_id?: string;
+  })[];
 };
 
 export type PortfolioClient = {
@@ -48,9 +60,10 @@ export type PortfolioClient = {
   made_from: string;
 };
 
-export type WsPortfolio = Omit<Portfolio, "processes" | "changes"> & {
+export type WsPortfolio = Omit<Portfolio, "processes" | "changes" | "roles"> & {
   processes: WsProcessRow[];
   changes: WsChangeRow[];
+  roles: WsRoleRow[];
   client?: PortfolioClient;
   refresh?: null | { done: number; of: number };
 };

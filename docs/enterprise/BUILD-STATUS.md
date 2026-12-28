@@ -2,6 +2,11 @@
 
 Integration branch: `enterprise-build`. This page records the integrated implementation slice, not enterprise readiness. Stable goals remain in the [roadmap](../enterprise-roadmap.md); rationale remains in the [playbook](../enterprise-build-playbook.md). See [validation evidence](VALIDATION.md) for the final checks and known limits.
 
+For current customer-facing availability and limits, use the [capability and support
+matrix](SUPPORT-MATRIX.md). [Client recipes](CLIENT-RECIPES.md) provide reproducible
+CLI, REST, SDK, and MCP paths. The matrix is versioned with the package and distinguishes
+implemented local workflows from pilot boundaries and roadmap-only work.
+
 Principles: agent-first contracts; simple modules; explicit domain boundaries; operator UI over the same application API; no hidden production-readiness claims.
 
 [Roadmap](../enterprise-roadmap.md) · [Build playbook](../enterprise-build-playbook.md)

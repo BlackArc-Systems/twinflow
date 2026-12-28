@@ -544,7 +544,7 @@ twinflow process optimize examples/process-twin/order-to-cash --budget 20
 
 Guide: [Optimize a process](how-to/optimize-a-process.md).
 
-## `twinflow data import|events|snapshot|validate-forecasts`
+## `twinflow data import|import-batch|source-cursor|source-batch|events|snapshot|show-snapshot|validate-forecasts|calibrate|forecast-demand`
 
 Operational data from your ERP. Events go into a SQLite file. A snapshot is what you knew at one
 moment. Every command prints JSON, and exits 0 on success or 1 on an error you can fix.
@@ -552,33 +552,95 @@ The formats are in [data contracts](data.md) and [ERP schema](enterprise/ERP-SCH
 
 ### `twinflow data import --db DB <input>`
 
-Load events from a JSON file (an array or one object) or a JSONL file into `DB`. Repeat
-events are skipped. It prints `{"inserted": N, "duplicates": M}`.
+Load events from a JSON file (an array or one object) or a JSONL file into `DB`. An event
+may include `site_id`; that value scopes its identity with source, event ID and revision.
+Repeat events in the same site are skipped. It prints `{"inserted": N, "duplicates": M}`.
 
 ```bash
 twinflow data import --db plant.sqlite events.jsonl
 ```
 
-### `twinflow data events --db DB [--known-at TIME] [--occurred-through TIME]`
+### `twinflow data import-batch --db DB INPUT`
+
+Commits a mapped JSON source batch and its next cursor in one transaction. Retrying the
+same batch returns the original receipt. See the [cursor-based import guide](data.md#cursor-based-imports).
+
+```bash
+twinflow data import-batch --db plant.sqlite source-batch.json
+```
+
+### `twinflow data source-cursor --db DB --site-id ID --source SOURCE`
+
+Reads the committed position for a site and source. A new source returns a null cursor.
+
+```bash
+twinflow data source-cursor --db plant.sqlite --site-id shop --source erp
+```
+
+### `twinflow data source-batch --db DB --site-id ID --source SOURCE BATCH_ID`
+
+Read a committed batch receipt by its site, source, and batch ID. The receipt includes
+the import mapping revision, cursor transition, fingerprint, and counts.
+
+### `twinflow data calibrate INPUT`
+
+Create a versioned calibration report from a dated holdout and criteria. The JSON report
+includes a content-derived ID, normalized inputs, and the assessment.
+
+```bash
+twinflow data calibrate examples/data/forecast-calibration.json
+```
+
+### `twinflow data events --db DB [--known-at TIME] [--occurred-through TIME] [--site-id ID]`
 
 Print the events in `DB`. `--known-at` keeps only what the system knew at that time.
 `--occurred-through` keeps only events that happened up to that time. Times are ISO 8601.
+`--site-id` limits the result to that site. Without it, only legacy unscoped events are
+selected.
 
 ```bash
 twinflow data events --db plant.sqlite --known-at 2026-12-01T08:00:00Z
 ```
 
-### `twinflow data snapshot --db DB --known-at TIME [--occurred-through TIME] [--freshness-rules FILE] [--save]`
+### `twinflow data snapshot --db DB --known-at TIME [--site-id ID] [--occurred-through TIME] [--freshness-rules FILE] [--field-authority FILE] [--save]`
 
 Build the snapshot as known at `--known-at`. `--freshness-rules` is a JSON array of rules, each
 with `name` and `maximum_age_seconds`, and optional `source` and `entity_type`. Old data is
-flagged. `--save` also stores the snapshot in the database.
+flagged. `--site-id` selects that site's events; if omitted, the snapshot contains only
+legacy unscoped events. `--field-authority` is a JSON object with an `authority_revision`
+and a `field_authority` map from entity type to field name to owning source. Use it only
+with `--site-id`. When two sources claim a field that has no configured owner, the field
+is withheld, the snapshot gets an error diagnostic, and `ready` is false. `--save` also
+stores the snapshot in the database.
 
 ```bash
 twinflow data snapshot --db plant.sqlite --known-at 2026-12-01T08:00:00Z --save
 ```
 
-### `twinflow data validate-forecasts <forecasts> <actuals>`
+Example authority file:
+
+```json
+{
+  "authority_revision": "site-map-3",
+  "field_authority": {
+    "order": {"due_date": "erp", "quantity": "erp"},
+    "operation": {"started_at": "mes"}
+  }
+}
+```
+
+The map names the source that owns each field. See the [site-scoped snapshot guide](enterprise/rm-05/USER-GUIDE.md#site-scoped-snapshots-and-field-authority) for an example and the withheld-field behavior.
+
+### `twinflow data show-snapshot --db DB SNAPSHOT_ID`
+
+Print one previously saved snapshot by its content-derived ID. The snapshot must have been
+saved in the selected SQLite database with `snapshot --save`.
+
+```bash
+twinflow data show-snapshot --db plant.sqlite snap_0123456789abcdef
+```
+
+### `twinflow data validate-forecasts <forecasts> <actuals> [--evaluation-cutoff TIME] [--calibration-policy FILE --assessed-at TIME]`
 
 Score past forecasts against what happened (a backtest). Both files are JSON arrays.
 A forecast row has `item_id`, `decision_at`, `point_date`, and optional `quantiles`, `segment`
@@ -587,6 +649,19 @@ item was not done yet.
 
 ```bash
 twinflow data validate-forecasts forecasts.json actuals.json
+```
+
+With a [calibration policy](data.md#forecast-calibration), also supply the evaluation cutoff
+and assessment time. The report classifies the site and model holdout evidence and records
+the applied thresholds and both input file digests.
+
+### `twinflow data forecast-demand INPUT`
+
+Builds a daily demand projection from aligned site/item history. The result keeps dated
+overrides and aggregates the quantities by site, item and unit. See [demand planning](data.md#daily-demand-planning).
+
+```bash
+twinflow data forecast-demand examples/data/demand-forecast.json
 ```
 
 ## `twinflow schedule <request> [--solver NAME] [--time-limit SECONDS]`
@@ -634,7 +709,7 @@ twinflow admin signing-key new --out service.key
 
 Which scope can call which route is in [the REST API](api.md#who-may-call).
 
-## `twinflow serve [--host --port --models-root --workspace-root]`
+## `twinflow serve [--host --port --models-root --workspace-root --web-root]`
 
 Start the local REST API (needs the `api` extra). Defaults to `127.0.0.1:8000` and
 serves the example floors under `examples/`.
@@ -649,6 +724,7 @@ twinflow serve --port 8000
 | `--port` | 8000 | The port |
 | `--models-root` | `examples` | The folder of example floors the `/api/models` routes read |
 | `--workspace-root` | `.twinflow-workspace` | The folder the DECISIONS pages and the workspace read |
+| `--web-root` | API only | A built workspace directory such as `web/dist`. Serves the workspace and REST on the same origin. |
 
 `--workspace-root` is the folder the DECISIONS pages read. Races published with `--workspace`
 or `TWINFLOW_WORKSPACE_ROOT` appear there.

@@ -6,13 +6,14 @@ This guide answers one question. How do I save my workspace so I can get it back
 
 ## What this does
 
-`twinflow admin backup` packs the workspace into one zip file. `twinflow admin restore` unpacks that file into a new folder. `twinflow admin signing-key new` makes the key that signs the planning profile. Keep it with your backups.
+`twinflow admin backup` packs workspace databases, project files, saved process data, evidence artifacts, and published decisions into one ZIP file. `twinflow admin restore` verifies the archive and installs it in a new folder.
 
 ## Before you start
 
 - You run the service. The workspace is the folder you gave it with `--workspace-root`. Here it is `.twinflow-workspace`. It holds `workspace.sqlite3`.
-- You can stop the service. A backup needs the workspace to be at rest.
+- Stop the service and pause any separate commands publishing into the workspace before taking the backup.
 - These commands work on files. They do not talk to a running server.
+- Keep deployment configuration, the caller-token registry, and the existing signing key in your protected configuration and secret backups. Twinflow uses the original signing key to verify stored planning artifacts after restore.
 
 ## Steps
 
@@ -22,13 +23,7 @@ This guide answers one question. How do I save my workspace so I can get it back
    twinflow admin backup --workspace .twinflow-workspace --out backup.zip
    ```
 
-   You will see (the number and the hash change with your data):
-
-   ```
-   {"files": {"workspace.sqlite3": {"sha256": "e332e0931dfd6d725b2a245e45b8cf1cd88e98aab664d365de57cde747e00e11", "size": 28672}}, "schema_version": 1}
-   ```
-
-   The archive holds `manifest.json` and one entry for each file: the databases and the artifacts. The manifest lists the SHA-256 hash and size of each file. Restore checks every one of them.
+   The command prints a version 2 manifest and stores it as `manifest.json` in the archive. It lists each file's SHA-256 digest and size, any empty storage directories, and record counts for the workspace databases.
 
 2. Restore into a folder that does not exist, or is empty.
 
@@ -36,25 +31,15 @@ This guide answers one question. How do I save my workspace so I can get it back
    twinflow admin restore --workspace restored-workspace backup.zip
    ```
 
-   You will see the same manifest again. The folder `restored-workspace` now holds `workspace.sqlite3`. Point the service at it with `--workspace-root restored-workspace`.
+   Restore prints the verified manifest. Version 1 archives contain the databases and run artifacts only. Their result lists `projects`, `process`, and `decisions` under `omitted_roots`. Recover any missing files from a separately retained copy of the original workspace before relying on a legacy restore.
 
-3. Make a signing key. Make it outside the workspace folder, and keep a copy with your backups.
+3. Start the same service version with `--workspace-root restored-workspace` and supply its saved configuration. In a signed deployment, point `TWINFLOW_SIGNING_KEY_FILE` at the original key and `TWINFLOW_TOKENS_FILE` at the restored registry, both outside the workspace.
 
-   ```bash
-   twinflow admin signing-key new --out service.key
-   ```
-
-   You will see only the key ID:
-
-   ```
-   be6fa1b0801c9e63
-   ```
-
-   The file has mode 0600. The key text never shows on the screen. Tell the service where it is with `export TWINFLOW_SIGNING_KEY_FILE=service.key`.
+4. Open a restored project, inspect a saved setup and a completed run, and check the evidence and audit history. Repeat a representative run with its saved inputs to check recovery.
 
 ## What you get
 
-A zip you can copy anywhere, and a way to put it back. A restore is all or nothing. It checks the archive in a staging folder, and only then moves it into place.
+Restore verifies archive paths, file digests, database integrity, counts, and workspace references in staging before installing a version 2 backup.
 
 ## If something goes wrong
 
@@ -63,7 +48,7 @@ A zip you can copy anywhere, and a way to put it back. A restore is all or nothi
 - **"Restore target must not exist or must be empty"**: restore never writes over a workspace. Pick a new folder name, or move the old one aside.
 - **"Invalid backup archive: ..."**: the zip is damaged or edited. Restore refuses it, and the target folder is not made.
 - **"refusing to overwrite an existing file"**: `signing-key new` never replaces a key. Pick a new `--out`.
-- **Lost key**: the signed planning profile no longer verifies. Make a new key, restart, and put the profile again. See the [agent guide](../enterprise/AGENT-GUIDE.md#signing-key).
+- **Lost key**: the signed planning profile no longer verifies. Create a replacement with `twinflow admin signing-key new --out service.key`, restart with that key, and put the profile again. See the [agent guide](../enterprise/AGENT-GUIDE.md#signing-key).
 
 ## Next
 

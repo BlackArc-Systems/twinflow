@@ -84,6 +84,7 @@ RULES: dict[str, tuple[Severity, str]] = {
         "batch lot is larger than the batch capacity; it runs alone instead of batched",
     ),
     "no_routing": ("hard", "no standard routing of this item matches the request"),
+    "no_in_plant_rush_operation": ("hard", "the rush routing has no in-plant capacity to evaluate"),
     "builder_invariant": ("hard", "the built request failed the TF-002 self-check"),
 }
 

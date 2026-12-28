@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from twinflow.cli.main import main
 from twinflow.engines.contract import run_episode
 from twinflow.extensions.checker import CheckLimits, check_engine, check_project
 from twinflow.extensions.kinds import KINDS
@@ -36,7 +37,9 @@ class Engine:
     def start(self, seed, from_state=None):
         self.rng = numpy.random.default_rng(seed)
         stock = {p: 2.0 for p in self.products}
-        self.state = Snapshot(t=0.0, period=0, stock=stock, setup={"m": self.products[0]})
+        self.state = from_state or Snapshot(
+            t=0.0, period=0, stock=stock, setup={"m": self.products[0]}
+        )
         return self.state
 
     def actions(self, state):
@@ -146,6 +149,19 @@ def test_the_toy_engine_draws_markov_maps(tmp_path: Path) -> None:
     assert {"full", "family", "setup"} <= set(project.view_names)
 
 
+def test_custom_engine_starter_passes_public_check_and_replays_from_snapshot(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "bakery"
+    assert main(["new", str(target), "--template", "custom-engine"]) == 0
+    assert main(["extensions", "check", str(target)]) == 0
+    engine = Project.open(target).engine()
+    complete = run_episode(engine, lambda _: "rye", seed=37)
+    assert len(complete) > 2
+    resumed = run_episode(engine, lambda _: "rye", seed=37, from_state=complete[0].after)
+    assert resumed == complete[1:]
+
+
 def test_the_project_check_runs_on_engine_states(tmp_path: Path) -> None:
     folder = _project(tmp_path)
     (folder / "policies" / "bad.py").write_text("def decide(state):\n    return 'C'\n")
@@ -172,6 +188,32 @@ BREAKS = [
     ('        return (*self.products, "idle")', "        return ()", "bad_engine", "actions"),
     ("        return Move(before.period", STEP_RETURNS_5, "bad_engine", "step returned"),
     ("        return self.state\n\n    def actions", START_RETURNS_TEXT, "bad_engine", "start"),
+    (
+        "return Move(before.period, before,",
+        "return Move(before.period, after,",
+        "bad_engine",
+        "snapshot lineage",
+    ),
+    (
+        "        self.rng = numpy.random.default_rng(seed)",
+        "        if not hasattr(self, 'rng'):\n"
+        "            self.rng = numpy.random.default_rng(seed)",
+        "bad_engine",
+        "replay differed",
+    ),
+    (
+        "self.state = from_state or Snapshot",
+        "self.state = Snapshot",
+        "bad_engine",
+        "restore the supplied Snapshot",
+    ),
+    (
+        "        self.rng = numpy.random.default_rng(seed)",
+        "        if from_state is not None:\n            return from_state\n"
+        "        self.rng = numpy.random.default_rng(seed)",
+        "bad_engine",
+        "done disagreed",
+    ),
 ]
 
 

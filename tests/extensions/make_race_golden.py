@@ -5,7 +5,7 @@ own environment, from the RL repo folder (it needs `factory_mdp`, numpy and pand
 twinflow does not install):
 
     cd ~/Projects/rl-mfg-supplychain && uv run python \
-        ~/Projects/manufacturing-twin-tf006/tests/extensions/make_race_golden.py
+        ~/Projects/twinflow-tf006/tests/extensions/make_race_golden.py
 
 The pytest tests read only the JSON file; they never import the RL repo. Re-run only when
 the RL repo's model or analysis changes on purpose, and review the diff.

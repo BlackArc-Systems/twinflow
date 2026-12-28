@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.types import Message, Scope
 
+from twinflow import __version__
 from twinflow.application.backup import backup_workspace, restore_workspace
 from twinflow.application.repository import WorkspaceRepository
 from twinflow.application.workspace import Workspace
@@ -81,6 +82,29 @@ def test_cors_hosts_and_request_size_are_restrictive(tmp_path: Path) -> None:
             "/api/health", headers={**headers, "Origin": "https://planner.example"}
         )
         assert allowed.headers["access-control-allow-origin"] == "https://planner.example"
+        exposed = allowed.headers["access-control-expose-headers"].lower()
+        assert "x-next-cursor" in exposed and "content-disposition" in exposed
+        assert allowed.headers["cache-control"] == "no-store"
+        preflight = client.options(
+            "/api/workspace/projects/project/files/plan.csv",
+            headers={
+                "Origin": "https://planner.example",
+                "Access-Control-Request-Method": "DELETE",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+        assert preflight.status_code == 200
+        assert "DELETE" in preflight.headers["access-control-allow-methods"]
+        untrusted_host = client.options(
+            "/api/workspace/projects/project/files/plan.csv",
+            headers={
+                "Host": "other.example",
+                "Origin": "https://planner.example",
+                "Access-Control-Request-Method": "DELETE",
+            },
+        )
+        assert untrusted_host.status_code == 400
+        assert "access-control-allow-origin" not in untrusted_host.headers
         denied = client.get(
             "/api/health", headers={**headers, "Origin": "https://attacker.example"}
         )
@@ -92,6 +116,55 @@ def test_cors_hosts_and_request_size_are_restrictive(tmp_path: Path) -> None:
             content=json.dumps({"name": "large", "content": "x" * 200}),
         )
         assert oversized.status_code == 413
+
+
+def test_built_workspace_shell_shares_origin_with_protected_api(tmp_path: Path) -> None:
+    web = tmp_path / "dist"
+    (web / "assets").mkdir(parents=True)
+    (web / "index.html").write_text("<title>Twinflow test build</title>", encoding="utf-8")
+    (web / "workspace-build.json").write_text(
+        json.dumps({"version": __version__}), encoding="utf-8"
+    )
+    (web / "assets" / "app-test.js").write_text("export {}", encoding="utf-8")
+    (web / "assets" / "app-Bcj72a_E.js").write_text("export {}", encoding="utf-8")
+    with TestClient(
+        create_app(workspace_root=tmp_path / "ws", settings=_settings(tmp_path), web_root=web)
+    ) as client:
+        page = client.get("/?page=help")
+        assert page.status_code == 200 and "Twinflow test build" in page.text
+        assert page.headers["cache-control"] == "no-cache"
+        asset = client.get("/assets/app-test.js")
+        assert asset.text == "export {}"
+        assert asset.headers["cache-control"] == "no-cache"
+        asset_url = "/assets/app-Bcj72a_E.js"
+        fingerprinted = client.get(asset_url)
+        assert fingerprinted.text == "export {}"
+        cache_policy = "public, max-age=31536000, immutable"
+        assert fingerprinted.headers["cache-control"] == cache_policy
+        unchanged = client.get(asset_url, headers={"If-None-Match": fingerprinted.headers["etag"]})
+        assert unchanged.status_code == 304
+        assert unchanged.headers["cache-control"] == cache_policy
+        assert client.get("/assets/missing.js").status_code == 404
+        assert client.get("/api/health").status_code == 401
+        assert (
+            client.get("/api/health", headers={"Authorization": f"Bearer {_token()}"}).status_code
+            == 200
+        )
+
+
+@pytest.mark.parametrize("build", [{"version": "0.0.0"}, {"version": None}, "invalid"])
+def test_bundled_workspace_refuses_mismatched_runtime_before_opening_data(
+    tmp_path: Path,
+    build: object,
+) -> None:
+    web = tmp_path / "dist"
+    (web / "assets").mkdir(parents=True)
+    (web / "index.html").write_text("<title>Twinflow test build</title>", encoding="utf-8")
+    (web / "workspace-build.json").write_text(json.dumps(build), encoding="utf-8")
+    workspace = tmp_path / "unopened"
+    with pytest.raises(ValueError, match="must match Twinflow runtime"):
+        create_app(workspace_root=workspace, web_root=web)
+    assert not workspace.exists()
 
 
 def test_nonloopback_binding_requires_token_registry(
@@ -126,12 +199,21 @@ def test_idempotent_replay_succeeds_when_queue_is_full(tmp_path: Path) -> None:
 
 def test_terminal_transition_is_not_overwritten_and_restart_recovers(tmp_path: Path) -> None:
     repository = WorkspaceRepository(tmp_path)
-    for job_id, status in (("running", "running"), ("cancel", "cancel_requested")):
+    for job_id, status in (
+        ("running", "running"),
+        ("queued", "queued"),
+        ("cancel", "cancel_requested"),
+        ("complete", "completed"),
+    ):
         repository.create("jobs", job_id, {"id": job_id, "status": status})
     workspace = Workspace(tmp_path)
     try:
         assert repository.get("jobs", "running")["status"] == "interrupted"
-        assert repository.get("jobs", "cancel")["status"] == "canceled"
+        assert repository.get("jobs", "queued")["status"] == "interrupted"
+        canceled = repository.get("jobs", "cancel")
+        assert canceled["status"] == "canceled" and canceled["error"] is None
+        assert repository.get("jobs", "complete") == {"id": "complete", "status": "completed"}
+        assert repository.recover_jobs(workspace.now()) == 0
         assert repository.transition_job("cancel", ("running",), {"status": "completed"}) is None
     finally:
         workspace.close()
@@ -299,7 +381,7 @@ def test_admin_cli_backup_and_restore(tmp_path: Path, capsys: pytest.CaptureFixt
     WorkspaceRepository(source).create("drafts", "d1", {"id": "d1"})
     archive = tmp_path / "backup.zip"
     assert admin_main(["backup", "--workspace", str(source), "--out", str(archive)]) == 0
-    assert json.loads(capsys.readouterr().out)["schema_version"] == 1
+    assert json.loads(capsys.readouterr().out)["schema_version"] == 2
     restored = tmp_path / "restored"
     assert admin_main(["restore", str(archive), "--workspace", str(restored)]) == 0
     assert WorkspaceRepository(restored).get("drafts", "d1")["id"] == "d1"

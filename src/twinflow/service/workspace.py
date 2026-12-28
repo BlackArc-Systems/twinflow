@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from twinflow.application import scenarios
@@ -262,9 +262,15 @@ def workspace_router(workspace: Workspace, process: ProcessWorkspace) -> APIRout
             raise HTTPException(422, str(exc)) from exc
 
     @router.post("/scenarios/{scenario_id}/evaluate", response_model=JobResponse, status_code=202)
-    def evaluate(scenario_id: str, request: EvaluateRequest) -> dict[str, Any]:
+    def evaluate(scenario_id: str, request: EvaluateRequest, http: Request) -> dict[str, Any]:
         try:
-            return workspace.submit(scenario_id, request.reps, request.seed, request.request_key)
+            return workspace.submit(
+                scenario_id,
+                request.reps,
+                request.seed,
+                request.request_key,
+                correlation_id=http.state.correlation_id,
+            )
         except KeyError as exc:
             raise HTTPException(404, "Scenario not found") from exc
         except ValueError as exc:
@@ -283,38 +289,52 @@ def workspace_router(workspace: Workspace, process: ProcessWorkspace) -> APIRout
         before: str | None = Query(default=None, pattern=r"^\d{1,19}$"),
         as_of: str | None = Query(default=None, max_length=20),
         whatif: str | None = Query(default=None, max_length=200),
+        client: str | None = Query(default=None, min_length=1, max_length=200),
+        role: str | None = Query(default=None, pattern=r"^role:.+$", max_length=200),
         limit: int = Query(default=100, ge=1, le=500),
+        summary: bool = False,
     ) -> list[dict[str, Any]]:
         """Run history, newest first. `X-Next-Cursor` names the next page when there is one;
         `before` takes that value too. `as_of=none` is a normal month, `whatif=none` no change.
         """
-        rows, next_cursor = workspace.history(
-            project=project,
-            scenario=scenario,
-            domain=domain,
-            request=request,
-            status=status,
-            since=since.isoformat() if since is not None else None,
-            cursor=cursor or before,
-            limit=limit,
-            as_of=as_of,
-            whatif=whatif,
-        )
+        projects = process.portfolio.history_projects(client) if client else None
+        try:
+            rows, next_cursor = workspace.history(
+                project=project,
+                scenario=scenario,
+                domain=domain,
+                request=request,
+                status=status,
+                since=since.isoformat() if since is not None else None,
+                cursor=cursor or before,
+                limit=limit,
+                as_of=as_of,
+                whatif=whatif,
+                summary=summary,
+                client_projects=projects,
+                role=role,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         if next_cursor is not None:
             response.headers["X-Next-Cursor"] = next_cursor
-        return [process.runs.describe(row) for row in rows]
+        described = [process.runs.describe(row) for row in rows]
+        if summary:
+            for row in described:
+                row["result"] = None
+        return described
 
     @router.get("/jobs/{job_id}", response_model=JobResponse, status_code=200)
     def job(job_id: str) -> dict[str, Any]:
         try:
-            return process.runs.describe(workspace.repository.get("jobs", job_id), detail=True)
+            return process.runs.describe(workspace.job(job_id), detail=True)
         except KeyError as exc:
             raise HTTPException(404, "Experiment not found") from exc
 
     @router.post("/jobs/{job_id}/cancel", response_model=JobResponse, status_code=200)
-    def cancel(job_id: str) -> dict[str, Any]:
+    def cancel(job_id: str, http: Request) -> dict[str, Any]:
         try:
-            return workspace.cancel(job_id)
+            return workspace.cancel(job_id, correlation_id=http.state.correlation_id)
         except KeyError as exc:
             raise HTTPException(404, "Experiment not found") from exc
 

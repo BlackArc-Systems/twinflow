@@ -90,11 +90,13 @@ export function GapLine({
         );
         const low = timing.lowest;
         const pass = timing.pass_day;
-        const dayTicks = [
+        const dayTicks = new Set([
           1,
-          ...[0.25, 0.5, 0.75].map((f) => Math.round(days * f)),
+          ...[0.25, 0.5, 0.75].map((fraction) =>
+            Math.max(1, Math.round(days * fraction)),
+          ),
           days,
-        ];
+        ]);
         const pick = (e: MouseEvent<SVGRectElement>) => {
           const box = e.currentTarget.getBoundingClientRect();
           const i = Math.round(
@@ -114,7 +116,7 @@ export function GapLine({
           const box = e.currentTarget.getBoundingClientRect();
           tip.show(
             say(d),
-            box.left + ((d - 1) / (days - 1)) * box.width,
+            box.left + ((d - 1) / Math.max(1, days - 1)) * box.width,
             box.top + y(pick0(d)) - t,
           );
         };
@@ -145,7 +147,7 @@ export function GapLine({
             >
               {todayLabel}
             </text>
-            {dayTicks.map((d) => (
+            {[...dayTicks].map((d) => (
               <text
                 key={d}
                 x={x(d - 1)}

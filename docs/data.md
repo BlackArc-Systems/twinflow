@@ -129,3 +129,117 @@ You do not have to hand-write any of these. Point a connector at your ERP/MES ex
 map its columns onto the plan contract above, see [adapters.md](adapters.md). The event
 log's schema is shared by real and simulated runs, which is what makes
 [plan-vs-actual reconciliation](adapters.md) possible.
+
+## Operational snapshot readiness
+
+Configure named readiness profiles in a JSON file referenced by
+`TWINFLOW_OPERATIONAL_PROFILES_FILE` when starting the service. For the stdio MCP server, pass
+`--operational-profiles PATH`. Keep this operator configuration with the other deployment
+settings so it is available after a restore. Use a new revision when changing the source rules.
+
+```json
+[
+  {
+    "id": "dispatch",
+    "revision": "dispatch-1",
+    "site_id": "shop",
+    "freshness_rules": [
+      {
+        "name": "Open order feed",
+        "source": "erp",
+        "entity_type": "order",
+        "maximum_age_seconds": 3600
+      }
+    ]
+  }
+]
+```
+
+On **Operational data**, enter `shop` as the site and select **dispatch**. An API or MCP client
+can request the same profile with `site_id: "shop"` and `decision_profile_id: "dispatch"`.
+The snapshot records the profile revision, the applied rules and source watermarks. A request
+that selects a profile cannot supply its own rules or field owners. To assess a past cutoff
+through REST or MCP, set `historical: true`. Historical snapshots retain their evidence and
+freshness assessment with `ready: false`. The workspace uses historical mode when you enter
+a cutoff. See the [operational replay guide](enterprise/rm-05/USER-GUIDE.md).
+
+## Cursor-based imports
+
+Use `POST /api/workspace/data/source-batches` to import a mapped source feed incrementally.
+Each batch names `site_id`, `source`, `batch_id`, `mapping_revision`, `expected_cursor`,
+`next_cursor`, and up to 1,000 normalized `records`. Each record must carry the named site
+and source. Use a null expected cursor for the first batch. An empty batch can advance a
+cursor after an empty source page.
+
+Twinflow commits the events and the cursor together. Resend the same batch after a lost
+response to recover its digest and counts. A stale cursor or an immutable record conflict
+returns HTTP 409 and leaves the previous cursor in place. Read it using
+`GET /api/workspace/data/source-cursor?site_id=shop&source=erp`. The Python SDK exposes the
+same calls as `ingest_source_batch()` and `operational_source_cursor()`. Use a caller with
+the `plan` scope to import and the `read` scope to inspect the cursor.
+
+For an offline store, run `twinflow data import-batch --db ops.sqlite batch.json` and
+`twinflow data source-cursor --db ops.sqlite --site-id shop --source erp`.
+
+Snapshots include a `source_batches` entry for the active events first imported by each
+tracked batch. Each entry keeps the original mapping revision and event identities.
+Look up the receipt using `GET /api/workspace/data/source-batches` with `site_id`, `source`,
+and `batch_id`, the SDK's `operational_source_batch()`, or
+`twinflow data source-batch --db ops.sqlite --site-id shop --source erp BATCH_ID`.
+
+## Forecast calibration
+
+Use a dated holdout and an explicit threshold file to evaluate a model revision for a
+decision family. Each versioned forecast row names the site, decision family, model revision,
+item, decision time, and point forecast. Each actual names the site, decision family, and item.
+Only forecasts made after training and by the evaluation cutoff enter the calibration score.
+An outcome must have occurred and been known by the cutoff to count.
+
+Run `twinflow data calibrate examples/data/forecast-calibration.json` to reproduce the
+local holdout example. Submit the same document to `POST /api/workspace/data/calibrations`
+or `TwinflowClient.calibrate()` to retain the assessment with its inputs. Readers can
+reopen it by exact ID through REST or `TwinflowClient.get_calibration()`. The assessment
+describes the recorded `assessed_at` time. A report is stale at assessment if that time falls
+after the evaluation cutoff plus the policy's validity period. A result awaiting review
+still needs sign-off.
+In the workspace, open **Data & administration → Operational data → Forecast calibration**,
+then assess the example
+or select the report request file and choose **Assess and save report**. Use the saved report
+link to reopen or export the same assessment later.
+
+```json
+{
+  "site_id": "shop",
+  "decision_family": "rush-order",
+  "model_revision": "model-v1",
+  "policy_revision": "criteria-v1",
+  "training_through": "2026-10-31T23:59:59Z",
+  "valid_for_days": 30,
+  "minimum_scored": 50,
+  "minimum_outcome_coverage": 0.9,
+  "maximum_absolute_bias_days": 1,
+  "maximum_p90_error_days": 5,
+  "minimum_interval_coverage": 0.85,
+  "lower_interval_quantile": 0.05,
+  "minimum_baseline_improvement": 0
+}
+```
+
+The report labels unsupported, provisional, stale, and awaiting-review evidence. The
+thresholds above illustrate the format. Agree production thresholds and the review
+procedure with the responsible planners before accepting the results.
+
+## Daily demand planning
+
+Run `twinflow data forecast-demand examples/data/demand-forecast.json` to compare a
+seasonal forecast with the last observed daily value on a held-out week. All input series
+end on the declared `history_through` date. Supply an explicit zero for a day with measured
+zero demand. A missing observation needs reconciliation before it enters this daily history.
+The fixture also reports bias and quantity-weighted absolute error at seven rolling origins.
+Relative error is undefined when the observed quantity across those origins is zero.
+
+Each future override names a day, site, item, quantity, owner, and reason. Totals reconcile
+from the post-override item forecasts and keep units separate. The report records the
+input fingerprint and revision. Methods include `naive`, `moving_average`,
+`seasonal_naive` and `intermittent`. These are demand projections for review. Inventory
+availability, purchases and production decisions require their own input records and checks.

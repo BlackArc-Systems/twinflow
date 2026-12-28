@@ -25,6 +25,7 @@ from statistics import mean, stdev
 import numpy as np
 from scipy import stats as sps  # type: ignore[import-untyped]  # SciPy ships no stubs
 
+from twinflow.process.forecast_status import classify_forecast
 from twinflow.process.records import (
     BUCKETS,
     PEOPLE_KINDS,
@@ -644,7 +645,7 @@ class OpenJobForecast:
     finish_p50_h: float | None  # None: not done inside the horizon in that share of runs
     finish_p90_h: float | None
     late_chance: float | None  # None when the job has no due date
-    days_late: tuple[float, float] = (0.0, 0.0)  # working days late, P50 and P90 (0 when on time)
+    days_late: tuple[float | None, float | None] = (0.0, 0.0)
 
 
 @dataclass(frozen=True)
@@ -667,6 +668,18 @@ def nearest_rank(values: Sequence[float], q: float) -> float | None:
     rank = max(0, -int(-q / 100 * len(ordered) // 1) - 1)
     value = ordered[min(rank, len(ordered) - 1)]
     return None if value == float("inf") else value
+
+
+def _lateness_percentile(values: Sequence[float], q: int) -> float | None:
+    """A linear percentile is unknown when it depends on an unfinished replication."""
+    if all(value < float("inf") for value in values):
+        return percentile(values, q)
+    ordered = sorted(values)
+    left, remainder = divmod((len(ordered) - 1) * q, 100)
+    right = left + bool(remainder)
+    if ordered[right] == float("inf"):
+        return None
+    return ordered[left] + (ordered[right] - ordered[left]) * remainder / 100
 
 
 def _late(job: JobRecord, horizon_end: float) -> bool | None:
@@ -714,7 +727,7 @@ def forecast(run: ScenarioRun) -> Forecast | None:
                 finish_p90_h=nearest_rank(finishes, 90),
                 late_chance=sum(judged) / len(judged) if judged else None,
                 days_late=(
-                    (percentile(late_days, 50), percentile(late_days, 90))
+                    (_lateness_percentile(late_days, 50), _lateness_percentile(late_days, 90))
                     if late_days is not None
                     else (0.0, 0.0)
                 ),
@@ -728,7 +741,11 @@ def forecast(run: ScenarioRun) -> Forecast | None:
         if judged:
             shares.append(1 - sum(judged) / len(judged))
     late = sorted(
-        (r for r in rows if r.late_chance is not None and r.late_chance >= s.late_chance),
+        (
+            row
+            for row in rows
+            if classify_forecast(row.due_h, row.late_chance, late_chance=s.late_chance) == "late"
+        ),
         key=lambda r: (-(r.late_chance or 0), -(r.finish_p90_h or inf)),
     )
     clears = [

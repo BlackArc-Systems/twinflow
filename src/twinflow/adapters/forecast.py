@@ -5,7 +5,7 @@ implements (`fit` on a history, `predict` a horizon) so the twin can be *fed* a 
 without any core change. The forecast feeds demand generation (`demand.py`): the arrival
 rate or order size a generator uses can come from a fitted forecaster.
 
-Two numpy-only reference forecasters ship so the surface is usable today.
+Reference forecasters cover level, seasonal, and intermittent histories.
 """
 
 from __future__ import annotations
@@ -70,6 +70,58 @@ class MovingAverageForecaster:
         return [self._mean] * periods
 
 
+@dataclass
+class SeasonalNaiveForecaster:
+    """Repeat the latest complete season, preserving its period positions."""
+
+    season: int = 7
+    name: str = "seasonal_naive"
+    _values: tuple[float, ...] = field(default=(), repr=False)
+
+    def fit(self, history: Sequence[float]) -> None:
+        if self.season < 2 or len(history) < self.season:
+            raise ValueError("Seasonal naive requires a complete season of at least two periods")
+        self._values = tuple(float(value) for value in history[-self.season :])
+
+    def predict(self, periods: int) -> list[float]:
+        if not self._values:
+            raise RuntimeError("SeasonalNaiveForecaster.predict called before fit")
+        return [self._values[index % self.season] for index in range(periods)]
+
+
+@dataclass
+class IntermittentForecaster:
+    """Croston's estimate with the Syntetos–Boylan bias adjustment."""
+
+    alpha: float = 0.1
+    name: str = "intermittent"
+    _rate: float | None = field(default=None, repr=False)
+
+    def fit(self, history: Sequence[float]) -> None:
+        if not history or not 0 < self.alpha < 1:
+            raise ValueError(
+                "Intermittent demand requires history and alpha strictly between 0 and 1"
+            )
+        demand = [(index, float(value)) for index, value in enumerate(history) if value > 0]
+        if not demand:
+            self._rate = 0.0
+            return
+        previous, size = demand[0]
+        interval = float(previous + 1)
+        for index, value in demand[1:]:
+            size += self.alpha * (value - size)
+            interval += self.alpha * (index - previous - interval)
+            previous = index
+        self._rate = (1 - self.alpha / 2) * size / interval
+
+    def predict(self, periods: int) -> list[float]:
+        if self._rate is None:
+            raise RuntimeError("IntermittentForecaster.predict called before fit")
+        return [self._rate] * periods
+
+
 FORECASTERS: Registry[Forecaster] = Registry("forecaster")
 FORECASTERS.register("naive", NaiveForecaster)
 FORECASTERS.register("moving_average", MovingAverageForecaster)
+FORECASTERS.register("seasonal_naive", SeasonalNaiveForecaster)
+FORECASTERS.register("intermittent", IntermittentForecaster)

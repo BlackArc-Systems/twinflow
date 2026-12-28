@@ -8,6 +8,7 @@ simulator runs quickly. Skips cleanly if the optional `api` extra (FastAPI) is a
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 
 import pytest
 
@@ -19,8 +20,11 @@ from twinflow.service.app import create_app  # noqa: E402
 
 
 @pytest.fixture(scope="module")
-def client() -> TestClient:
-    return TestClient(create_app("examples"))
+def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
+    with TestClient(
+        create_app("examples", workspace_root=tmp_path_factory.mktemp("example-api"))
+    ) as client:
+        yield client
 
 
 def _await_job(client: TestClient, job_id: str, timeout: float = 120.0) -> dict[str, object]:

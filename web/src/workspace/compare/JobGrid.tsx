@@ -5,6 +5,8 @@ import type { Compare } from "../api";
 
 const STATUS: Record<string, [string, string]> = {
   late: ["late", "Late"],
+  no_due_date: ["none", "No due date"],
+  not_done: ["risk", "Unfinished"],
   at_risk: ["risk", "At risk"],
   on_time: ["ok", "On time"],
 };

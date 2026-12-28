@@ -1,7 +1,8 @@
+import { screenshotPath } from "../screenshots";
 import { expect, test } from "@playwright/test";
 import type { ViteDevServer } from "vite";
 import { longRun } from "../../fixtures/replayLong";
-import { fullModel, openFixture, SCREENS, startFixtures } from "../fixtures";
+import { fullModel, openFixture, startFixtures } from "../fixtures";
 
 let server: ViteDevServer;
 let url: string;
@@ -47,12 +48,12 @@ test("golden run: colour changes and out-of-stock cells per lane", async ({
 
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.screenshot({
-    path: `${SCREENS}replay-strips-1280-light.png`,
+    path: screenshotPath(`replay-strips-1280-light.png`),
     fullPage: true,
   });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.screenshot({
-    path: `${SCREENS}replay-strips-1280-dark.png`,
+    path: screenshotPath(`replay-strips-1280-dark.png`),
     fullPage: true,
   });
 });

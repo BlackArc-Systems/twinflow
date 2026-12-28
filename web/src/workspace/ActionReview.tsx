@@ -3,21 +3,60 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnswerHero } from "../decision/AnswerHero";
 import { Card, Section, StatusPill } from "../decision/primitives";
 import { download, workspaceApi, type ActionProposal } from "./api";
+import { WorkspaceLink } from "./WorkspaceLink";
+import { navigate, routeHref } from "./routes";
 import { ResultPage } from "./ResultPage";
 
-export function ActionReview() {
+export function ActionReview({ job = "" }: { job?: string }) {
   const cache = useQueryClient();
   const proposals = useQuery({
     queryKey: ["proposals"],
     queryFn: workspaceApi.proposals,
   });
   const jobs = useQuery({ queryKey: ["jobs"], queryFn: workspaceApi.jobs });
-  const [job, setJob] = useState("");
+
+  const evidence = useQuery({
+    queryKey: ["experiment", job],
+    queryFn: () => workspaceApi.job(job),
+    enabled: !!job,
+    retry: false,
+  });
+  const record = evidence.data;
+  const verified =
+    !!job &&
+    !evidence.isError &&
+    record?.id === job &&
+    record.status === "completed" &&
+    !!record.scenario_id &&
+    !!record.result &&
+    record.domain !== "process";
+  const candidates =
+    jobs.data?.filter(
+      (row) =>
+        row.status === "completed" &&
+        row.scenario_id &&
+        row.domain !== "process",
+    ) ?? [];
+  const [kind, setKind] = useState("reschedule");
+  const [reason, setReason] = useState("");
+  const [effect, setEffect] = useState("");
+  const [custom, setCustom] = useState(false);
+
   const [action, setAction] = useState(
     '{"type":"reschedule","reason":"Review experiment evidence"}',
   );
   const propose = useMutation({
-    mutationFn: () => workspaceApi.propose(job, JSON.parse(action)),
+    mutationFn: () =>
+      workspaceApi.propose(
+        job,
+        custom
+          ? JSON.parse(action)
+          : {
+              type: kind.trim(),
+              reason: reason.trim(),
+              expected_effect: effect.trim(),
+            },
+      ),
     onSuccess: () => {
       void cache.invalidateQueries({ queryKey: ["proposals"] });
     },
@@ -62,33 +101,117 @@ export function ActionReview() {
             Evidence experiment
             <select
               value={job}
-              onChange={(event) => setJob(event.target.value)}
+              disabled={propose.isPending}
+              onChange={(event) =>
+                navigate("actions", { id: event.target.value })
+              }
             >
               <option value="">Choose completed experiment</option>
-              {jobs.data
-                ?.filter((row) => row.status === "completed")
-                .map((row) => (
-                  <option key={row.id} value={row.id}>
-                    {row.id.slice(0, 8)} · {row.reps} replications
-                  </option>
-                ))}
+              {job && !candidates.some((c) => c.id === job) && (
+                <option value={job}>{job}</option>
+              )}
+              {candidates.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {row.id} · {row.reps} replications
+                </option>
+              ))}
             </select>
           </label>
-          <label className="ws-field">
-            Proposed action JSON
-            <textarea
-              rows={7}
-              value={action}
-              onChange={(event) => setAction(event.target.value)}
-            />
-          </label>
+          {jobs.error && (
+            <p role="alert">
+              Experiment list unavailable. {jobs.error.message}
+            </p>
+          )}
+          {job && evidence.isPending && <p role="status">Checking evidence…</p>}
+          {job && !evidence.isPending && !verified && (
+            <p role="alert">
+              {evidence.error?.message ??
+                "This record cannot support a proposal. Choose a completed scenario experiment."}
+            </p>
+          )}
+          {verified && record && (
+            <div className="ws-stack">
+              <WorkspaceLink
+                className="ws-link"
+                href={routeHref("experiments", { id: job })}
+              >
+                Inspect experiment {job}
+              </WorkspaceLink>
+              <p>
+                Scenario {record.scenario_id} · {record.reps} replications ·
+                seed {record.seed}
+              </p>
+              {record.result?.interpretation && (
+                <p>{record.result.interpretation}</p>
+              )}
+            </div>
+          )}
+          {jobs.data?.some(
+            (row) => row.status === "completed" && !row.scenario_id,
+          ) && <p>Process runs cannot be used for dry-run proposals yet.</p>}
+          <fieldset disabled={propose.isPending} className="ws-proposal-fields">
+            <legend>Proposed change</legend>
+            <label>
+              <input
+                type="checkbox"
+                checked={custom}
+                onChange={(e) => setCustom(e.target.checked)}
+              />{" "}
+              Advanced JSON input
+            </label>
+            {custom ? (
+              <label className="ws-field">
+                Proposed action JSON
+                <textarea
+                  rows={7}
+                  value={action}
+                  onChange={(e) => setAction(e.target.value)}
+                />
+              </label>
+            ) : (
+              <>
+                <label className="ws-field">
+                  Action type
+                  <input
+                    value={kind}
+                    onChange={(e) => setKind(e.target.value)}
+                  />
+                </label>
+                <label className="ws-field">
+                  What should change?
+                  <textarea
+                    rows={2}
+                    value={effect}
+                    onChange={(e) => setEffect(e.target.value)}
+                    placeholder="Describe the proposed effect on the order or resource."
+                  />
+                </label>
+                <label className="ws-field">
+                  Reason for the change
+                  <textarea
+                    rows={2}
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    placeholder="Which result supports this change?"
+                  />
+                </label>
+              </>
+            )}
+          </fieldset>
           <button
             className="ws-button primary"
-            disabled={!job || propose.isPending}
+            disabled={
+              !verified ||
+              propose.isPending ||
+              (!custom && !(kind.trim() && effect.trim() && reason.trim()))
+            }
             onClick={() => propose.mutate()}
           >
             Create proposal
           </button>
+          {propose.data && (
+            <p>Dry-run proposal {propose.data.id} saved for review.</p>
+          )}
           {propose.error && (
             <p role="alert" className="ws-error">
               {propose.error.message}
@@ -137,15 +260,37 @@ function ProposalCard({ proposal }: { proposal: ActionProposal }) {
         key,
       ),
   });
+  const action = JSON.parse(proposal.proposal.action_json);
+  const status = delivery.data?.entry?.status;
   return (
     <Card
       question={`Proposal ${proposal.id.slice(0, 8)}`}
       sub={`Evidence experiment ${proposal.proposal.result_id.slice(0, 8)}`}
     >
       <StatusPill kind="risk" label="Dry run only" />
-      <pre className="ws-source">
-        {JSON.stringify(JSON.parse(proposal.proposal.action_json), null, 2)}
-      </pre>
+      <p>
+        <WorkspaceLink
+          className="ws-link"
+          href={routeHref("experiments", { id: proposal.proposal.result_id })}
+        >
+          Inspect experiment {proposal.proposal.result_id}
+        </WorkspaceLink>
+      </p>
+      <p>
+        Expected revision · {proposal.proposal.expected_operational_revision}
+      </p>
+      <dl>
+        {Object.entries(action).map(([key, value]) => (
+          <div key={key}>
+            <dt>{key.replace(/_/g, " ")}</dt>
+            <dd>{String(value)}</dd>
+          </div>
+        ))}
+      </dl>
+      <details>
+        <summary>Exact action JSON</summary>
+        <pre className="ws-source">{JSON.stringify(action, null, 2)}</pre>
+      </details>
       <details>
         <summary>Exact proposal identity</summary>
         <code className="ws-source">{proposal.proposal.digest}</code>
@@ -171,12 +316,18 @@ function ProposalCard({ proposal }: { proposal: ActionProposal }) {
       ) : (
         <>
           <p>
-            Approved for 15 minutes. Only this exact proposal may be delivered.
+            Approved
+            {approval.data.approved_by && " by " + approval.data.approved_by}
+            {approval.data.expires_at
+              ? " until " + approval.data.expires_at
+              : " for 15 minutes"}
+            . Only this exact proposal may be delivered.
           </p>
           <label className="ws-field">
             Current revision for dry-run check
             <input
               value={revision}
+              disabled={delivery.isPending || !!delivery.data}
               onChange={(event) => setRevision(event.target.value)}
             />
           </label>
@@ -197,7 +348,14 @@ function ProposalCard({ proposal }: { proposal: ActionProposal }) {
       {delivery.data && (
         <>
           <p role="status">
-            Dry run recorded. No operational system was changed.
+            {status === "sent"
+              ? "Dry run recorded."
+              : status === "conflict"
+                ? "Revision conflict. Review the current inputs before proposing another change."
+                : "Dry run unconfirmed · " +
+                  (status ?? "unknown status") +
+                  "."}{" "}
+            No operational system was changed.
           </p>
           <pre className="ws-source">
             {JSON.stringify(delivery.data, null, 2)}

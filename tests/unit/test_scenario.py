@@ -69,8 +69,16 @@ def test_edit_is_semantically_validated_and_branch_is_copy_isolated() -> None:
 
 
 def test_all_runnable_example_pairs_import() -> None:
-    for model_path in sorted(Path("examples").glob("*/model.yaml")):
-        plan_path = model_path.with_name("plan.csv")
+    root = Path("examples")
+    pairs = [
+        (plan.with_name("model.yaml"), plan)
+        for plan in sorted(root.glob("*/plan.csv"))
+        if plan.with_name("model.yaml").is_file()
+    ]
+    # The Daily Manna case study uses named plans selected by the operator.
+    case_study = root / "daily-manna"
+    pairs.append((case_study / "model.yaml", case_study / "plans" / "typical-week-best-mix.csv"))
+    for model_path, plan_path in pairs:
         capsule = import_legacy(model_path, plan_path, as_of="2026-09-12T08:00:00-05:00")
         assert capsule.validate() == []
 

@@ -20,10 +20,8 @@ Record and pointer signatures use distinct domain prefixes so one can never stan
 other. Records are written with ids 1..n and never deleted, so the record count is the highest
 stored sequence; a gap or an extra row is tampering and is refused.
 
-Ceiling: `put` writes the record, then moves the pointer (two repository calls). A read that
-lands between them, or a crash between them, sees a record above the pointer and is refused
-until the next `put` succeeds. Known gap: deleting the newest record AND restoring the older
-validly signed pointer is not detectable without a monotonic counter outside the database.
+The repository commits the record and pointer in one transaction. Readers verify both
+from one SQLite snapshot. The local database is the authoritative revision history.
 
 This module depends only on the `Signer` Protocol, never on `twinflow.service`.
 """
@@ -34,7 +32,6 @@ import base64
 import binascii
 import hashlib
 import json
-import threading
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, ClassVar, Literal, Protocol, TypeVar, get_args
@@ -141,7 +138,6 @@ class SignedArtifactStore:
         self._clock = clock
         # One process owns the workspace; this orders its puts so each takes the next
         # sequence and the pointer always names the newest record.
-        self._put_lock = threading.Lock()
 
     @property
     def key_id(self) -> str:
@@ -159,14 +155,21 @@ class SignedArtifactStore:
         `caller_id` names the principal; auditing it is the calling tool's job (T-221).
         """
         _require_kind(kind)
-        with self._put_lock:
-            return self._put_next(kind, _canonical(artifact.model_dump(mode="json")))
+        payload = _canonical(artifact.model_dump(mode="json"))
+        return self._repository.publish_artifact(
+            kind, POINTER_KIND, lambda sequence: self._signed_revision(kind, payload, sequence)
+        )
 
-    def _put_next(self, kind: ArtifactKind, payload: str) -> ArtifactRef:
+    def _signed_revision(
+        self,
+        kind: ArtifactKind,
+        payload: str,
+        sequence: int,
+    ) -> tuple[str, dict[str, Any], dict[str, Any], ArtifactRef]:
         ref = ArtifactRef(
             kind=kind,
             digest=_digest(payload),
-            sequence=self._repository.count(kind) + 1,
+            sequence=sequence,
             key_id=self._signer.key_id,
             signed_at=self._clock(),
         )
@@ -183,17 +186,16 @@ class SignedArtifactStore:
             envelope=envelope,
             signature=self._sign(_RECORD_DOMAIN, envelope),
         )
-        self._repository.create(kind, _record_id(ref.sequence), record.model_dump())
-        self._write_pointer(ref)
-        return ref
+        pointer = _Pointer(kind=kind, digest=ref.digest, sequence=sequence, key_id=ref.key_id)
+        active = _PointerRecord(pointer=pointer, signature=self._sign(_POINTER_DOMAIN, pointer))
+        return _record_id(sequence), record.model_dump(), active.model_dump(), ref
 
     def get_active(
         self, kind: ArtifactKind, model: type[ModelT]
     ) -> tuple[ModelT, ArtifactRef] | None:
         """Return the verified active artifact, or None when `kind` was never put."""
         _require_kind(kind)
-        stored = self._repository.count(kind)
-        body = self._pointer_body(kind)
+        stored, body, record = self._repository.active_artifact(kind, POINTER_KIND, _record_id)
         if body is None:
             if stored == 0:
                 return None
@@ -201,7 +203,6 @@ class SignedArtifactStore:
         pointer = self._verified_pointer(kind, body)
         if pointer.sequence != stored:
             raise ArtifactSignatureInvalid("active pointer is not the newest record")
-        record = self._record_body(kind, pointer.sequence)
         if record is None:
             raise ArtifactSignatureInvalid("active record missing")
         payload, ref = self._verified_record(kind, pointer.sequence, record)
@@ -210,18 +211,26 @@ class SignedArtifactStore:
         return model.model_validate_json(payload), ref
 
     def get(
-        self, kind: ArtifactKind, digest: str, model: type[ModelT]
+        self,
+        kind: ArtifactKind,
+        digest: str,
+        model: type[ModelT],
+        *,
+        sequence: int | None = None,
     ) -> tuple[ModelT, ArtifactRef]:
         """Return a named, verified version of `kind`; an unknown digest raises `KeyError`.
 
-        Scans newest first (O(n) reads; n is bounded by the repository quota).
+        A recorded sequence selects one signed revision. Digest-only reads find the newest match.
         """
         _require_kind(kind)
-        for sequence in range(self._repository.count(kind), 0, -1):
-            body = self._record_body(kind, sequence)
+        sequences = (
+            (sequence,) if sequence is not None else range(self._repository.count(kind), 0, -1)
+        )
+        for revision in sequences:
+            body = self._record_body(kind, revision)
             if body is None or _claimed_digest(body) != digest:
                 continue
-            payload, ref = self._verified_record(kind, sequence, body)
+            payload, ref = self._verified_record(kind, revision, body)
             return model.model_validate_json(payload), ref
         raise KeyError(digest)
 
@@ -241,22 +250,6 @@ class SignedArtifactStore:
     def _check_key_id(self, key_id: str) -> None:
         if key_id != self._signer.key_id:
             raise ArtifactSignatureInvalid("signed by another key")
-
-    def _write_pointer(self, ref: ArtifactRef) -> None:
-        pointer = _Pointer(
-            kind=ref.kind, digest=ref.digest, sequence=ref.sequence, key_id=ref.key_id
-        )
-        body = _PointerRecord(pointer=pointer, signature=self._sign(_POINTER_DOMAIN, pointer))
-        try:
-            self._repository.update(POINTER_KIND, ref.kind, body.model_dump())
-        except KeyError:
-            self._repository.create(POINTER_KIND, ref.kind, body.model_dump())
-
-    def _pointer_body(self, kind: str) -> dict[str, Any] | None:
-        try:
-            return self._repository.get(POINTER_KIND, kind)
-        except KeyError:
-            return None
 
     def _record_body(self, kind: str, sequence: int) -> dict[str, Any] | None:
         try:

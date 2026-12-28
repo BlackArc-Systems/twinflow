@@ -1,11 +1,12 @@
 // B-25: the race view review gate. The whole offline file, built from the full golden
 // view model: section order, every explore section wired in, URL state for a, b, day and
 // state, keyboard use, axe in both themes, screenshots for the mockup review, offline, size.
+import { screenshotPath } from "../screenshots";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { statSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { FULL, SCREENS } from "../fixtures";
+import { FULL } from "../fixtures";
 import { fillTemplate } from "./fill";
 
 const SECTION_BAR = [
@@ -176,12 +177,12 @@ for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       await open(page, `#theme=${theme}`, width);
       await page.screenshot({
-        path: `${SCREENS}race-full-${width}-${theme}.png`,
+        path: screenshotPath(`race-full-${width}-${theme}.png`),
         fullPage: true,
         animations: "disabled",
       });
       await page.screenshot({
-        path: `${SCREENS}race-first-${width}-${theme}.png`,
+        path: screenshotPath(`race-first-${width}-${theme}.png`),
         animations: "disabled",
       });
     });

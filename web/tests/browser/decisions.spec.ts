@@ -1,6 +1,7 @@
 // B-32: the DECISIONS pages of the workspace (DESIGN.md 2.2).
 // The race is written into the API's workspace folder before the tests run:
 //   TWINFLOW_WORKSPACE_ROOT (default ../.twinflow-workspace, the API default).
+import { screenshotPath } from "./screenshots";
 import { expect, test } from "@playwright/test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -18,8 +19,6 @@ const golden = resolve(
 );
 const ID = "browser-race";
 const file = resolve(root, "decisions", "race", `${ID}.json`);
-const screenshots =
-  process.env.TWINFLOW_SCREENSHOT_DIR ?? "test-results/screenshots";
 
 test.beforeAll(() => {
   const model = JSON.parse(readFileSync(golden, "utf8"));
@@ -35,8 +34,9 @@ test("open a race from the list, change the view, reload, state is restored", as
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(WEB);
-  const decisions = page.getByRole("navigation", { name: "Decisions" });
+  const decisions = page.getByRole("navigation", { name: "Evidence" });
   await expect(decisions).toBeVisible();
+  await decisions.getByText("Decision reports").click();
   await decisions
     .getByRole("button", { name: "Rule races", exact: true })
     .click();
@@ -48,7 +48,7 @@ test("open a race from the list, change the view, reload, state is restored", as
     "Run Family campaign instead of Lowest cover",
   );
   await expect(row).toContainText("Very likely better");
-  await page.screenshot({ path: `${screenshots}/races-list.png` });
+  await page.screenshot({ path: screenshotPath(`races-list.png`) });
   await row.getByRole("link").click();
   await expect(page).toHaveURL(/page=race&id=browser-race/);
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
@@ -85,7 +85,7 @@ test("open a race from the list, change the view, reload, state is restored", as
     }),
   ).toBeInViewport();
   await page.screenshot({
-    path: `${screenshots}/race-workspace.png`,
+    path: screenshotPath(`race-workspace.png`),
     fullPage: true,
   });
   expect(errors).toEqual([]);
@@ -145,6 +145,7 @@ test("a run in the workspace is listed and opens the run viewer", async ({
 
 test("every decision view has a list in the nav", async ({ page }) => {
   await page.goto(WEB);
+  await page.getByText("Decision reports", { exact: true }).click();
   for (const label of [
     "Rule races",
     "Runs",

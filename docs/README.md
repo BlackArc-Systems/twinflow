@@ -9,17 +9,20 @@ Product direction: [Enterprise roadmap](enterprise-roadmap.md) and its linked
 [implementation playbook](enterprise-build-playbook.md) describe the proposed path to
 agent-driven manufacturing, front-office, and complex supply-chain decision twins.
 
-For the implemented enterprise branch, start with the [operator workspace guide](enterprise/README.md), [agent integration guide](enterprise/AGENT-GUIDE.md), and [build status](enterprise/BUILD-STATUS.md).
+For what is available today, start with the [capability and support matrix](enterprise/SUPPORT-MATRIX.md), [quickstart](quickstart.md), [operator runbook](enterprise/README.md), and [CLI/REST/SDK/MCP recipes](enterprise/CLIENT-RECIPES.md). The [agent integration guide](enterprise/AGENT-GUIDE.md) contains the full executable agent workflow; [build status](enterprise/BUILD-STATUS.md) records implementation gates.
 
 ## New here? Follow this path
 
-1. [concepts.md](concepts.md), what a digital twin is here, the vocabulary, and why
-   every answer comes with a confidence range. **Read this first.**
-2. [install.md](install.md), install the engine, the API, and the front end.
-3. [quickstart.md](quickstart.md), from nothing to a running twin in five minutes.
-4. [modeling.md](modeling.md), describe your own floor in `model.yaml`.
-5. [running.md](running.md), run it and read the results.
-6. [optimizing.md](optimizing.md), stop reporting, start deciding.
+1. [Install locally](install.md) the Python service and web app.
+2. Follow the [quickstart](quickstart.md) to load a sample capsule, run an experiment,
+   and compare a changed scenario with its baseline.
+3. Choose an input path for your work: a [scenario capsule](enterprise/rm-02/USER-GUIDE.md),
+   a [process project](how-to/run-a-process-in-the-workspace.md), a [scheduling
+   request](enterprise/rm-06/USER-GUIDE.md), or [operational events](enterprise/ERP-INTEGRATION.md).
+4. Read [concepts](concepts.md) for the meaning and limits of simulated evidence, then
+   use the [operator workspace guide](enterprise/README.md) for routes and boundaries.
+5. If an operation fails, start with [troubleshooting](troubleshooting.md). It separates
+   current workspace recovery from the legacy floor-model CLI.
 
 ## How-to guides
 
@@ -47,7 +50,7 @@ shows a machining cell.
 | Doc | Covers |
 |---|---|
 | [concepts.md](concepts.md) | Mental model, vocabulary, uncertainty, reproducibility |
-| [modeling.md](modeling.md) | The complete `model.yaml` reference, every section and field |
+| [modeling.md](modeling.md) | The complete legacy floor-model `model.yaml` reference, every section and field |
 | [data.md](data.md) | Every data contract in and out: plan, event log, inventory, KPI/JSON artifacts |
 | [supply-chain.md](supply-chain.md) | Stocks, reorder points, lead time, multi-echelon, inventory KPIs |
 | [active-control.md](active-control.md) | Dispatch rules, order release, disruptions (breakdown/absence/rush) |
@@ -66,6 +69,8 @@ shows a machining cell.
 | [cli.md](cli.md) | Every `twinflow` command and flag |
 | [frontend.md](frontend.md) | The web UI: every tab and what you do in it |
 | [troubleshooting.md](troubleshooting.md) | Problems, causes, fixes |
+| [enterprise/SUPPORT-MATRIX.md](enterprise/SUPPORT-MATRIX.md) | Current interface, schema, caller-scope, deployment, and calibration support |
+| [enterprise/CLIENT-RECIPES.md](enterprise/CLIENT-RECIPES.md) | Discover, validate, run, recover, and inspect through CLI, REST, SDK, and MCP |
 
 **Extending & integrating**
 | Doc | Covers |
@@ -83,13 +88,14 @@ The one rule the whole system rests on: **a new client is data, never code.** Yo
 write a simulation by hand, you declare what the floor does, and the engine builds the
 mechanism.
 
-## Three ways to drive it
+## Current workspace and supported legacy paths
 
-- **The `twinflow` command**: legacy simulation commands (`validate`, `run`, `balance`,
-  `report`, `optimize`, `serve`) plus workspace commands for scenarios, data,
-  scheduling, and administration. See [CLI reference](cli.md), [enterprise workspace
-  guide](enterprise/README.md), and [agent guide](enterprise/AGENT-GUIDE.md).
-- **The Python library**: the same operations, callable in your own code. See
-  [running.md](running.md) and [optimizing.md](optimizing.md).
-- **The web UI**: map the floor and run / sweep / optimize in the browser. See
-  [frontend.md](frontend.md).
+- **The operator workspace**: import and branch capsules, run and compare experiments,
+  review schedules, and validate operational data. Start with the
+  [quickstart](quickstart.md) and [operator guide](enterprise/README.md).
+- **The CLI and Python SDK**: use capsule, data, scheduling and admin commands, or call
+  the workspace API from Python. The older `model.yaml` run/sweep/optimize commands are
+  still supported. See the [CLI reference](cli.md), [Python SDK guide](how-to/use-the-python-sdk.md),
+  and [API reference](api.md).
+- **The web UI**: use the current workspace screens documented in [frontend.md](frontend.md).
+  The former floor-map tabs are retired; old `?view=legacy` URLs redirect to Runs or Sweeps.

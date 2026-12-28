@@ -102,39 +102,27 @@ def _copy_only(text: str) -> str:
     return " ".join(tok for tok in text.split() if not _CODE_TOKEN.fullmatch(tok))
 
 
-def golden_copy() -> list[tuple[str, str]]:
-    """(id, text) for each user-facing string in the golden view-model outputs."""
-    out: list[tuple[str, str]] = []
-    for path in GOLDEN_JSON:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        for key, text in _golden_strings(data):
-            if key in CODE_KEYS or key in {"generated_at", "twinflow_version"}:
-                continue
-            out.append((f"{path.name}:{key}", text))
-    return out
+def golden_copy(path: Path) -> Iterator[tuple[str, str]]:
+    """Yield each user-facing string and its field in one golden output."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for key, text in _golden_strings(data):
+        if key not in CODE_KEYS and key not in {"generated_at", "twinflow_version"}:
+            yield key, text
 
 
-def source_copy() -> list[tuple[str, str]]:
-    """(id, text) for quoted literals and JSX text in the decision front end."""
-    out: list[tuple[str, str]] = []
-    for path in DECISION_SOURCE:
-        lines = path.read_text(encoding="utf-8").splitlines()
-        for number, line in enumerate(lines, 1):
-            stripped = line.strip()
-            if stripped.startswith(("//", "*", "/*", "import ", "export type")):
-                continue
-            where = f"{path.relative_to(ROOT)}:{number}"
-            for literal in re.findall(r'"([^"\n]*)"|\'([^\'\n]*)\'', line):
-                text = literal[0] or literal[1]
-                if " " in text or text[:1].isupper():  # copy has a space or a capital
-                    out.append((where, text))
-            for jsx in re.findall(r">([^<>{}\n]*[A-Za-z][^<>{}\n]*)<", line):
-                out.append((where, jsx))
-    return out
-
-
-def all_copy() -> list[tuple[str, str]]:
-    return golden_copy() + source_copy()
+def source_copy(path: Path) -> Iterator[tuple[int, str]]:
+    """Yield quoted literals and JSX text with their line numbers in one source file."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith(("//", "*", "/*", "import ", "export type")):
+            continue
+        for literal in re.findall(r'"([^"\n]*)"|\'([^\'\n]*)\'', line):
+            text = literal[0] or literal[1]
+            if " " in text or text[:1].isupper():  # copy has a space or a capital
+                yield number, text
+        for jsx in re.findall(r">([^<>{}\n]*[A-Za-z][^<>{}\n]*)<", line):
+            yield number, jsx
 
 
 _SYLLABLE_GROUP = re.compile(r"[aeiouy]{1,2}")
@@ -164,38 +152,38 @@ def flesch_kincaid_grade(text: str) -> float:
     return 0.39 * len(words) / len(sentences) + 11.8 * syllable_count / len(words) - 15.59
 
 
-def sentence_builder_outputs() -> list[tuple[str, str]]:
-    """(id, text) for each sentence a builder wrote, from the golden outputs."""
-    out: list[tuple[str, str]] = []
-    for path in GOLDEN_JSON:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        for key, text in _golden_strings(data):
-            if key in SENTENCE_KEYS:
-                out.append((f"{path.name}:{key}", text))
-    return out
-
-
 def test_golden_outputs_are_found() -> None:
-    assert len(golden_copy()) > 100
-    assert len(sentence_builder_outputs()) > 50
-    assert len(source_copy()) > 100
+    golden = [entry for path in GOLDEN_JSON for entry in golden_copy(path)]
+    assert len(golden) > 100
+    assert sum(key in SENTENCE_KEYS for key, _ in golden) > 50
+    assert sum(1 for path in DECISION_SOURCE for _ in source_copy(path)) > 100
 
 
-@pytest.mark.parametrize(("where", "text"), all_copy(), ids=lambda v: v[:60])
-def test_copy_has_no_em_dash(where: str, text: str) -> None:
-    assert not any(dash in text for dash in DASHES), f"{where}: {text}"
+def copy_violations(text: str) -> Iterator[str]:
+    if any(dash in text for dash in DASHES):
+        yield f"uses an em or en dash: {text}"
+    if hit := BANNED.search(_copy_only(text)):
+        yield f"uses {hit.group(0)!r}: {text}"
 
 
-@pytest.mark.parametrize(("where", "text"), all_copy(), ids=lambda v: v[:60])
-def test_copy_has_no_banned_word(where: str, text: str) -> None:
-    hit = BANNED.search(_copy_only(text))
-    assert hit is None, f"{where} says {hit and hit.group(0)!r}: {text}"
+@pytest.mark.parametrize("path", GOLDEN_JSON, ids=lambda path: str(path.relative_to(ROOT)))
+def test_golden_copy(path: Path) -> None:
+    violations = []
+    for key, text in golden_copy(path):
+        violations.extend(f"{key} {issue}" for issue in copy_violations(text))
+        if key in SENTENCE_KEYS and (grade := flesch_kincaid_grade(text)) > MAX_GRADE:
+            violations.append(f"{key} reads at grade {grade:.1f}: {text}")
+    assert not violations, "\n".join(violations)
 
 
-@pytest.mark.parametrize(("where", "text"), sentence_builder_outputs(), ids=lambda v: v[:60])
-def test_sentence_builder_reads_at_grade_six(where: str, text: str) -> None:
-    grade = flesch_kincaid_grade(text)
-    assert grade <= MAX_GRADE, f"{where} reads at grade {grade:.1f}: {text}"
+@pytest.mark.parametrize("path", DECISION_SOURCE, ids=lambda path: str(path.relative_to(ROOT)))
+def test_frontend_copy(path: Path) -> None:
+    violations = [
+        f"line {line} {issue}"
+        for line, text in source_copy(path)
+        for issue in copy_violations(text)
+    ]
+    assert not violations, "\n".join(violations)
 
 
 @pytest.mark.parametrize(

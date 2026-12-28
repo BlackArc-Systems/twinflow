@@ -1,5 +1,7 @@
 // "How do the runs differ?": one row per number, one column per run. The compare-with
 // column is tinted and tagged and has no pills. First column sticky; scrolls inside.
+import { routeHref } from "../routes";
+import { WorkspaceLink } from "../WorkspaceLink";
 import type { Compare } from "../api";
 import { day } from "../projects/words";
 import { cellValue, deltaPill } from "./deltas";
@@ -40,7 +42,16 @@ export function CompareTable(props: {
                     {r.state_as_of
                       ? `From ${day(r.state_as_of)}`
                       : "A normal month"}{" "}
-                    · {r.runs} test runs
+                    · {r.runs} test runs · seed {r.seed}
+                  </small>
+                  <small>
+                    {r.config_version && "Setup " + r.config_version + " · "}
+                    <WorkspaceLink
+                      className="ws-evidence-source"
+                      href={routeHref("run-result", { id: r.id })}
+                    >
+                      Run {r.id}
+                    </WorkspaceLink>
                   </small>
                   {running(r.status) && (
                     <span className="ws-st run">Running</span>
@@ -79,10 +90,17 @@ export function CompareTable(props: {
                   const pill = deltaPill(m, r.id, base);
                   return (
                     <td key={r.id} className={cls}>
-                      <span className="ws-big">
+                      <WorkspaceLink
+                        className="ws-big ws-evidence-source"
+                        href={routeHref("run-result", { id: r.id })}
+                      >
                         {value.big}
                         {value.small && <small> {value.small}</small>}
-                      </span>
+                        <span className="ws-sr">
+                          {" "}
+                          · Open {m.label} evidence for {r.label} · {r.id}
+                        </span>
+                      </WorkspaceLink>
                       {pill && (
                         <span className={`tf-pill tf-${pill.tone}`}>
                           {pill.words}

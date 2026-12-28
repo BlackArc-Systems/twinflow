@@ -36,7 +36,7 @@ for (const [url, region, nav] of ROUTES)
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(`${WEB}/${url}`);
     await expect(page.getByRole("region", { name: region })).toBeVisible();
-    const twin = page.getByRole("navigation", { name: "Twin" });
+    const twin = page.locator("#workspace-navigation");
     await expect(
       twin.getByRole("button", { name: new RegExp(`^${nav}`) }),
     ).toHaveAttribute("aria-current", "page");
@@ -44,30 +44,38 @@ for (const [url, region, nav] of ROUTES)
     expect(errors).toEqual([]);
   });
 
-test("the TWIN group comes first, in the order people work", async ({
+test("five labeled workspace groups expose current tasks and reports", async ({
   page,
 }) => {
   await page.goto(WEB);
-  const twin = page.getByRole("navigation", { name: "Twin" });
-  await expect(twin.getByRole("button")).toHaveText([
-    "Projects",
-    "New run",
-    /^Run history/,
-    "Compare",
+  const rail = page.locator("#workspace-navigation");
+  await expect(rail.getByRole("navigation")).toHaveCount(5);
+  await expect(rail.locator(".ws-nav-label")).toHaveText([
+    "Operations",
+    "Plan",
+    "Scenarios",
+    "Evidence",
+    "Data & administration",
   ]);
   await expect(
-    page.getByRole("button", { name: "Experiments", exact: true }),
-  ).toHaveCount(0);
+    rail.getByRole("navigation", { name: "Operations" }).getByRole("button"),
+  ).toHaveText(["Overview", "Projects"]);
   await expect(
-    page
-      .getByRole("navigation", { name: "Decisions" })
-      .getByRole("button", { name: "Project checks", exact: true }),
+    rail.getByRole("navigation", { name: "Scenarios" }).getByRole("button"),
+  ).toHaveText(["New run", "Compare", "Scenario library", "Build a twin"]);
+  const evidence = rail.getByRole("navigation", { name: "Evidence" });
+  await evidence.getByText("Decision reports").press("Enter");
+  await expect(
+    evidence.getByRole("button", { name: "Project checks", exact: true }),
   ).toBeVisible();
+  await expect(
+    rail.getByRole("button", { name: "Experiments", exact: true }),
+  ).toHaveCount(0);
 });
 
 test("nav buttons and the back button move between pages", async ({ page }) => {
   await page.goto(`${WEB}/?page=projects`);
-  const twin = page.getByRole("navigation", { name: "Twin" });
+  const twin = page.locator("#workspace-navigation");
   await twin.getByRole("button", { name: /Run history/ }).click();
   await expect(page).toHaveURL(/\?page=history$/);
   await expect(page.getByRole("region", { name: "Run history" })).toBeVisible();

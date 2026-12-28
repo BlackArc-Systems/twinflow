@@ -360,14 +360,16 @@ class ProcessProjects:
         return self.view(record["id"])
 
     def put_file(self, project_id: str, path: str, data: bytes) -> dict[str, Any]:
-        self.projects.put_file(project_id, path, data)
-        self._keep_states(project_id, [path])
-        for listener in self.after_put:
-            listener(project_id, path)
+        with self.store.lock():
+            self.projects.put_file(project_id, path, data)
+            self._keep_states(project_id, [path])
+            for listener in self.after_put:
+                listener(project_id, path)
         return self.view(project_id)
 
     def delete_file(self, project_id: str, path: str) -> dict[str, Any]:
-        self.projects.delete_file(project_id, path)
+        with self.store.lock():
+            self.projects.delete_file(project_id, path)
         return self.view(project_id)
 
     # Files -------------------------------------------------------------------------
@@ -405,6 +407,10 @@ class ProcessProjects:
 
     def import_process(self, project_id: str) -> dict[str, Any]:
         """Check, then keep the config files as the next setup version when they changed."""
+        with self.store.lock():
+            return self._import_locked(project_id)
+
+    def _import_locked(self, project_id: str) -> dict[str, Any]:
         view = self.view(project_id)
         problems = [i for i in view["issues"] if i["level"] == "problem"]
         if problems:
@@ -414,7 +420,7 @@ class ProcessProjects:
                 problems,
             )
         folder = self.folder(project_id)
-        version = self.ensure_setup(project_id, note="Imported")
+        version = self.ensure_setup(project_id, note="Imported", check_tables=True)
         with self.store.lock():
             record = self.repository.get(KIND, project_id)
             record["imported"] = {
@@ -431,17 +437,24 @@ class ProcessProjects:
         self.repository.append_audit(now(), "project_import", "project", project_id, "imported")
         return self.view(project_id)
 
-    def ensure_setup(self, project_id: str, note: str = "Imported") -> dict[str, Any]:
+    def ensure_setup(
+        self, project_id: str, note: str = "Imported", *, check_tables: bool = False
+    ) -> dict[str, Any]:
         """The newest setup version, or a new one when the config files differ from it."""
-        files = read_config(self.folder(project_id))
-        if not files:
-            raise ProjectError("This project has no twin.yaml or process.json to import.")
         with self.store.lock():
+            folder = self.folder(project_id)
+            files = read_config(folder)
+            if not files:
+                raise ProjectError("This project has no twin.yaml or process.json to import.")
             newest = self.store.newest(project_id)
+            tables = data_tables(folder) if check_tables else None
             if newest is not None and newest["digest"] == config_digest(files):
-                return newest
+                if tables is None or tables == self.store.version_tables(
+                    project_id, newest["version"]
+                ):
+                    return newest
             return self.store.add_version(
-                project_id, files, note, data_tables(self.folder(project_id))
+                project_id, files, note, data_tables(folder) if tables is None else tables
             )
 
     # What-ifs ---------------------------------------------------------------------------
@@ -477,6 +490,12 @@ class ProcessProjects:
         self, project_id: str, label: str, changes: Sequence[dict[str, Any]], save: bool
     ) -> dict[str, Any]:
         """A what-if made in the UI; kept in the store, or written to `whatifs/` on save."""
+        with self.store.lock():
+            return self._create_whatif_locked(project_id, label, changes, save)
+
+    def _create_whatif_locked(
+        self, project_id: str, label: str, changes: Sequence[dict[str, Any]], save: bool
+    ) -> dict[str, Any]:
         check = self.check(project_id)
         index = key_index(check)
         issues = [

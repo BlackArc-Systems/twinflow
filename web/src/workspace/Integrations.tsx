@@ -1,3 +1,5 @@
+import { ErpBaseline, ErpPortfolio } from "./ErpPortfolio";
+import { serviceSession } from "./clients/transport";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ContractDownloads } from "./ContractDownloads";
@@ -8,7 +10,13 @@ import { WorkspaceLink } from "./WorkspaceLink";
 
 const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 const ISSUE_PAGE = 20;
-export function Integrations({ mcp }: { mcp: string }) {
+export function Integrations({
+  mcp,
+  portfolio,
+}: {
+  mcp: string;
+  portfolio?: string;
+}) {
   const [file, setFile] = useState<File | null>(null);
   const [issuePage, setIssuePage] = useState(0);
   const capabilities = useQuery({
@@ -51,6 +59,12 @@ export function Integrations({ mcp }: { mcp: string }) {
           Operational data <Icon name="arrow" size={16} />
         </WorkspaceLink>
       </div>
+      {portfolio && (
+        <ErpPortfolio
+          key={JSON.stringify([serviceSession(), portfolio])}
+          portfolio={portfolio}
+        />
+      )}
       <Connection mcp={mcp} />
       <div className="ws-overview-grid">
         <section className="ws-card" aria-labelledby="erp-snapshot-heading">
@@ -187,6 +201,16 @@ export function Integrations({ mcp }: { mcp: string }) {
               </dd>
             </dl>
           )}
+          {file &&
+            report.snapshot_digest &&
+            report.hard_count === 0 &&
+            capabilities.data?.portfolio_available && (
+              <ErpBaseline
+                key={JSON.stringify([serviceSession(), report.snapshot_digest])}
+                file={file}
+                digest={report.snapshot_digest}
+              />
+            )}
           {report.issues.length > 0 && (
             <>
               <div
@@ -264,6 +288,7 @@ export function Integrations({ mcp }: { mcp: string }) {
           )}
         </section>
       )}
+      {!portfolio && <ErpPortfolio key={serviceSession()} />}
       <div className="ws-overview-grid">
         <Registry kind="modules" title="Registered modules" />
         <Registry kind="adapters" title="Registered adapters" />
@@ -368,7 +393,8 @@ curl -fsS "${"$"}{auth[@]}" -H 'Content-Type: application/json' \\
           <h2>Authenticate this tab</h2>
           <p>
             Enter a service token if your administrator configured access
-            control. The token stays in memory for this tab.
+            control. The token stays in memory for this tab. Sign in again after
+            a reload or when you open a new tab.
           </p>
           <label className="ws-field">
             Service token

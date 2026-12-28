@@ -2,10 +2,73 @@
 
 ![A machine with its side panel open, one gear marked, beside a magnifying lens and a wrench](images/headers/troubleshooting.webp)
 
-Symptom, cause, fix. Most problems are caught before a run by `twinflow validate`; run it
-first.
+Symptom, cause, fix. Use the workspace section for the current operator app, then the
+legacy section for `model.yaml` and `plan.csv` command-line runs.
 
-## The model won't validate
+## The workspace API or front end won't connect
+
+- Check that the API process is running on the address you expect. The local default is
+  `http://127.0.0.1:8000`; the API terminal should show its startup message.
+- If port 8000 is occupied, start the API on another free port and set
+  `TWINFLOW_API_TARGET` in the `web` terminal to the same address before starting Vite.
+  For example, use `http://127.0.0.1:8010` in both places.
+- If the browser says the service is unavailable, check the service terminal for a
+  startup or request error, then check the public probes and reload after the service is
+  healthy:
+
+  ```bash
+  curl --fail-with-body http://127.0.0.1:8000/health
+  curl --fail-with-body http://127.0.0.1:8000/ready
+  ```
+
+  `/health` reports process liveness. `/ready` returns HTTP 503 with `not_ready` when
+  the workspace database cannot be read. Use **Help** in the workspace shell for input
+  choices and screen-level recovery. The separate `/docs` link is the REST API reference.
+- A sign-in message means the workspace has authentication enabled. Sign in through
+  **Integrations** using the configured token; do not paste a service token into a URL
+  or share it in a screenshot.
+
+Keep the response's `X-Correlation-ID`, the service version from
+`GET /api/workspace/runtime`, and the service log around the same UTC time when you
+handoff a refusal. The runtime route needs authentication when the service is in token
+mode. Do not attach the token or customer records.
+
+See the [local start steps](install.md#local-development-from-a-checkout) and
+[operator recovery guide](enterprise/README.md#operator-help-and-recovery).
+
+## A scenario or process project won't import
+
+- **The file is too large or unreadable.** Scenario import accepts a `.twin.yaml` or
+  `.twin.json` capsule smaller than 5 MB. Re-save or export the file and try again.
+- **The validator reports a field or path.** Correct the named field in the source file
+  and import again. A capsule needs its schema version and domain-specific content; see
+  [capsule examples](../examples/capsules/README.md).
+- **A folder is missing process inputs.** Process projects belong in **Projects** and
+  use the process project files, not a scenario capsule. Follow [Run a process in the
+  workspace](how-to/run-a-process-in-the-workspace.md) for the file layout.
+- **A bare `model.yaml` is rejected by scenario import.** It is a legacy floor model,
+  not a capsule. Use it with the legacy CLI below or convert it with
+  `twinflow scenario import`; see the [CLI guide](cli.md).
+
+## Operational data or schedules are not ready
+
+- **Events fail import.** Start from **Operational data → Load example** and confirm
+  your file contains normalized JSON records or JSONL, under 5 MB. Read the issue and
+  correct the record before trying again.
+- **The snapshot is stale or incomplete.** Check its `known_at` cutoff, source age
+  limit, source IDs, and reconciliation issues. Correct or re-import events, then build
+  another snapshot. The `ready` state means its configured checks passed; it does not
+  prove data completeness or prediction accuracy.
+- **No verified schedule appears.** Read the schedule status and validation issues. A
+  schedule is available only when the result is independently verified as feasible.
+  Unsupported constraints and infeasibility do not provide an assignment to execute.
+- **A run was cancelled or failed.** Open the job/run details and read its status and
+  issue. Correct the input or limit and submit a new job; a cancelled job is not a
+  completed result.
+
+## Legacy floor-model and CLI problems
+
+### The model won't validate
 
 ```bash
 twinflow validate model.yaml
@@ -24,7 +87,7 @@ It prints one line per problem, as `path: message`. Common ones:
 Validation inspects the raw config and never runs the sim, so it is fast and safe to run
 often.
 
-## The run never finishes (deadlock)
+### The run never finishes (deadlock)
 
 A run that hangs is almost always a material or routing dead end:
 
@@ -40,7 +103,7 @@ A run that hangs is almost always a material or routing dead end:
 Reproduce with `--reps 1` for the fastest signal, and read `twinflow validate` output
 first.
 
-## KPIs come back empty or zero
+### KPIs come back empty or zero
 
 - **`on_time_pct` is 0 and every order shows no completion.** Nothing finished within the
   run horizon. The floor is too slow for the plan, or a step is starved. Look at
@@ -51,7 +114,7 @@ first.
 - **`setup_hours` is 0.** No location declares `changeover_seconds`, or every job stays in
   one setup group. That is correct, not a bug.
 
-## The optimizer seems stuck or slow
+### The optimizer seems stuck or slow
 
 - **Budget vs space.** `budget` is the number of real (simulated) evaluations. A big grid
   with a small budget only explores a prefix; a stochastic optimizer on a tiny space just
@@ -61,7 +124,7 @@ first.
 - **Levers must be integers for `IntRange`.** `--lever` ranges are integer
   knobs (staffing, capacity, reorder points). A continuous knob is not yet a lever.
 
-## Runs are slow or leave many folders
+### Runs are slow or leave many folders
 
 - Each replication runs in its own process (`multiprocessing`), and each writes a
   `runs/<id>/` folder. The CLI cleans up after itself; ad-hoc Python scripts do not.
@@ -70,13 +133,13 @@ first.
 - On heavy machines, a killed test/optimize run can leave orphaned worker processes. Clear
   them with `pkill -9 -f "python -m pytest"` (or the matching command) before re-running.
 
-## Multiprocessing errors ("can't pickle", "No module named __main__")
+### Multiprocessing errors ("can't pickle", "No module named __main__")
 
 - Run scripts as real files with an `if __name__ == "__main__":` guard, not piped into
   `python -` from stdin. The worker processes re-import the main module by path, which a
   heredoc/stdin script does not have.
 
-## Results aren't reproducible
+### Results aren't reproducible
 
 They should be, exactly. If two runs differ:
 
@@ -86,14 +149,6 @@ They should be, exactly. If two runs differ:
   results drift, that stream is the suspect.
 - The run stamp (`run_meta.json`) records the model hash, plan hash, seed, and dependency
   set. Two runs with the same stamp must produce the same numbers.
-
-## The API or front end won't connect
-
-- Start the API first: `twinflow serve --port 8000` (needs `pip install -e ".[api]"`).
-- The front end proxies `/api` to `http://localhost:8000`; both must be running. See
-  [frontend.md](frontend.md).
-- A `model` in an API request must name a discovered example (a folder under the models
-  root with a `model.yaml` and `plan.csv`), not a file path.
 
 ## Still stuck
 

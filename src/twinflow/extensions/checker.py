@@ -21,7 +21,7 @@ One problem per file: the first one found. The loader's problems come first.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import product
 from types import MappingProxyType
@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from twinflow.engines.contract import run_episode
+from twinflow.engines.contract import Engine, run_episode
 from twinflow.engines.step.engine import StepEngine
 from twinflow.engines.step.model import StepModel
 from twinflow.engines.step.rules import make_decider
@@ -329,6 +329,7 @@ def check_extensions(
 # --- engines (T-263) ---------------------------------------------------------------------------
 
 ENGINE_METHODS = ("start", "actions", "step", "done")
+ENGINE_REPLAY_SAMPLES = 5
 _ENGINE_FIX = {
     "start": "Make start(seed, from_state=None) return a Snapshot.",
     "actions": "Make actions(state) return a list of action names, like ('run', 'idle').",
@@ -365,13 +366,19 @@ def _engine_value(ext: Extension, method: str, value: Any, ok: bool) -> None:
         )
 
 
-def run_engine_check(ext: Extension, model: Mapping[str, Any], seed: int, steps: int) -> None:
-    """Build the engine from the capsule model and run one short random episode; raises
-    `ExtensionFailed` with the first problem."""
-    engine = _engine_call(ext, "__init__", ext, dict(model))
-    rng = np.random.default_rng(seed)
-    state = _engine_call(ext, "start", engine.start, seed)
+def _engine_start(
+    ext: Extension, engine: Engine, seed: int, from_state: Snapshot | None = None
+) -> Snapshot:
+    state: Snapshot = _engine_call(ext, "start", engine.start, seed, from_state)
     _engine_value(ext, "start", state, isinstance(state, Snapshot))
+    return state
+
+
+def _engine_moves(
+    ext: Extension, engine: Engine, state: Snapshot, seed: int, steps: int
+) -> Iterator[tuple[tuple[str, ...], Move]]:
+    """Walk seeded actions up to the sample cap and require each move to link its state."""
+    rng = np.random.default_rng(seed)
     for _ in range(steps):
         finished = _engine_call(ext, "done", engine.done)
         _engine_value(ext, "done", finished, isinstance(finished, bool | np.bool_))
@@ -381,16 +388,73 @@ def run_engine_check(ext: Extension, model: Mapping[str, Any], seed: int, steps:
         good = isinstance(actions, list | tuple) and bool(actions)
         _engine_value(ext, "actions", actions, good and all(isinstance(a, str) for a in actions))
         action = actions[int(rng.integers(len(actions)))]
-        move = _engine_call(ext, "step", engine.step, action)
+        move: Move = _engine_call(ext, "step", engine.step, action)
         _engine_value(ext, "step", move, isinstance(move, Move))
+        if (
+            not isinstance(move.before, Snapshot)
+            or move.before != state
+            or not isinstance(move.after, Snapshot)
+        ):
+            raise ExtensionFailed(
+                _engine_problem(
+                    ext,
+                    "Engine.step returned a Move with invalid snapshot lineage.",
+                    "Set Move.before to the current Snapshot and Move.after to the next Snapshot.",
+                )
+            )
+        yield tuple(actions), move
         state = move.after
+
+
+def run_engine_check(ext: Extension, model: Mapping[str, Any], seed: int, steps: int) -> None:
+    """Check a sample episode, replay prefix and saved starting state on the same engine."""
+    engine: Engine = _engine_call(ext, "__init__", ext, dict(model))
+    initial = _engine_start(ext, engine, seed)
+    replay_steps = min(steps, ENGINE_REPLAY_SAMPLES)
+    prefix: list[tuple[tuple[str, ...], Move]] = []
+    for sample in _engine_moves(ext, engine, initial, seed, steps):
+        if len(prefix) < replay_steps:
+            prefix.append(sample)
+
+    restart = _engine_start(ext, engine, seed)
+    if (
+        restart != initial
+        or list(_engine_moves(ext, engine, restart, seed, replay_steps)) != prefix
+    ):
+        raise ExtensionFailed(
+            _engine_problem(
+                ext,
+                "Engine replay differed for the same seed and sampled actions.",
+                "Reset engine state and seed its randomness in start().",
+            )
+        )
+    if prefix:
+        checkpoint = prefix[0][1].after
+        resumed = _engine_start(ext, engine, seed, checkpoint)
+        if resumed != checkpoint:
+            raise ExtensionFailed(
+                _engine_problem(
+                    ext,
+                    "Engine.start did not restore the supplied Snapshot.",
+                    "Restore the engine's state from from_state when it is supplied.",
+                )
+            )
+        # A returned checkpoint alone is insufficient if step uses another internal state.
+        resumed_move = next(_engine_moves(ext, engine, resumed, seed, 1), None)
+        if replay_steps > 1 and (resumed_move is not None) != (len(prefix) > 1):
+            raise ExtensionFailed(
+                _engine_problem(
+                    ext,
+                    "Engine.done disagreed with the restored Snapshot.",
+                    "Use the restored state when computing done().",
+                )
+            )
 
 
 def check_engine(
     ext: Extension, model: Mapping[str, Any], seed: int = 0, limits: CheckLimits | None = None
 ) -> list[Problem]:
-    """An engine class must have the contract methods (REQ-194), build from the capsule's
-    model and run a short episode with random actions (REQ-223)."""
+    """Check the contract methods, sampled moves, seeded replay and snapshot restoration."""
     limits = limits or CheckLimits()
     missing = [m for m in ENGINE_METHODS if not callable(getattr(ext.target, m, None))]
     if missing:

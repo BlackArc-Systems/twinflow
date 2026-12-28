@@ -2,8 +2,17 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from threading import Event
+from typing import Any
+
 from fastapi.testclient import TestClient
-from process_api_helpers import API, FILES, canvas_without_client, imported, run, upload, wait
+from process_api_helpers import API, FILES, ROOT, canvas_without_client, imported, run, upload, wait
+from tests.fakes.process_port import FakeProcessPort
+
+from twinflow.service.app import create_app
+from twinflow.service.settings import ServiceSettings
 
 
 def test_clients_group_projects_by_the_canvas_client(client: TestClient) -> None:
@@ -63,6 +72,113 @@ def test_portfolio_marks_not_run_then_ran_then_stale(client: TestClient) -> None
     assert "/*__TWINFLOW_DATA__*/" not in page and '"view":"portfolio"' in page
     assert "<title>Acme: every process</title>" in page
     assert client.get(f"{API}/clients/nobody/portfolio/export").status_code == 404
+
+
+def test_portfolio_keeps_equal_model_ids_bound_to_each_project(client: TestClient) -> None:
+    first = imported(client)
+    second = imported(client)
+    first_job = wait(client, run(client, first["id"], "first")["jobs"][0]["id"])
+    second_job = wait(client, run(client, second["id"], "second")["jobs"][0]["id"])
+    expected = {first["id"]: first_job["id"], second["id"]: second_job["id"]}
+    local_id = first_job["result"]["about"]["process"]["id"]
+    assert second_job["result"]["about"]["process"]["id"] == local_id
+
+    base = f"{API}/projects/{first['id']}/setup"
+    client.put(f"{base}/draft", json={"changes": [{"path": "lanes[setter].people", "value": 3}]})
+    assert client.post(f"{base}/save", json={"based_on": "c1"}).status_code == 200
+    url = f"{API}/clients/acme/portfolio"
+    found = client.get(url).json()
+    rows = {row["id"]: row for row in found["processes"]}
+    assert {row["project"]: row["run_id"] for row in rows.values()} == expected
+    assert {row["process_id"] for row in rows.values()} == {local_id}
+    assert rows[first["id"]]["stale"] and rows[second["id"]]["stale"] is None
+    assert found["totals"]["cost_per_month"] == sum(row["cost_per_month"] for row in rows.values())
+    assert {change["process"]: change["run_id"] for change in found["changes"]} == expected
+    role = next(role for role in found["roles"] if len(role["by_process"]) == 2)
+    assert {source["process"] for source in role["by_process"]} == expected.keys()
+    assert {source["resource"] for source in role["by_process"]} == {
+        f"{source['process']}:{source['resource_id']}" for source in role["by_process"]
+    }
+    assert len({source["resource_id"] for source in role["by_process"]}) == 1
+    as_html = client.get(f"{url}/export")
+    exported = json.loads(as_html.text.split('id="twinflow-data">', 1)[1].split("</script>", 1)[0])
+    assert exported["processes"] == found["processes"]
+    assert exported["changes"] == found["changes"]
+    assert exported["roles"] == found["roles"]
+    assert client.get(f"{API}/jobs/{first_job['id']}").json()["result"] == first_job["result"]
+
+
+def test_scoped_history_filters_before_pagination_and_keeps_exact_evidence(
+    client: TestClient,
+) -> None:
+    first = imported(client)
+    second = imported(client)
+    other = imported(client, {**FILES, "acme/process.json": canvas_without_client()})
+    first_id = wait(client, run(client, first["id"], "one")["jobs"][0]["id"])["id"]
+    second_id = wait(client, run(client, second["id"], "two")["jobs"][0]["id"])["id"]
+    other_id = wait(client, run(client, other["id"], "three")["jobs"][0]["id"])["id"]
+    roles = client.get(f"{API}/clients/acme/portfolio").json()["roles"]
+    url = f"{API}/jobs"
+    scope = {"client": "acme", "role": roles[0]["id"], "limit": 1, "summary": True}
+
+    page = client.get(url, params=scope)
+    assert page.status_code == 200, page.text
+    assert [job["id"] for job in page.json()] == [second_id]
+    assert page.json()[0]["result"] is None
+    # A newer matching run must not move an operator's existing cursor page.
+    newest_id = wait(client, run(client, second["id"], "later")["jobs"][0]["id"])["id"]
+    assert client.get(url, params=scope).json()[0]["id"] == newest_id
+    older = client.get(url, params={**scope, "before": page.headers["X-Next-Cursor"]})
+    assert [job["id"] for job in older.json()] == [first_id]
+    assert "X-Next-Cursor" not in older.headers
+    assert client.get(f"{url}/{first_id}").json()["result"]["scenarios"]
+    assert [job["id"] for job in client.get(url, params={"client": "no-client"}).json()] == [
+        other_id
+    ]
+    assert client.get(url, params={**scope, "role": "role:unrecorded"}).json() == []
+    assert client.get(url, params={**scope, "before": "9999999999999999999"}).status_code == 422
+    assert client.get(url, params={**scope, "project": other["id"]}).json() == []
+    facets = client.get(f"{url}/facets", params=scope).json()
+    assert {project["id"] for project in facets["projects"]} == {first["id"], second["id"]}
+
+
+def test_client_refresh_replays_accepted_and_refused_children(tmp_path: Path) -> None:
+    release = Event()
+
+    class BlockingPort(FakeProcessPort):
+        def run_project(self, folder: Path, **options: Any) -> dict[str, Any]:
+            assert release.wait(10)
+            return super().run_project(folder, **options)
+
+    app = create_app(
+        ROOT / "examples",
+        workspace_root=tmp_path,
+        process_port=BlockingPort(),
+        settings=ServiceSettings(max_active_jobs=1),
+    )
+    with TestClient(app) as client:
+        try:
+            queued_out = imported(client)
+            accepted = imported(client)
+            blocked = upload(client)
+            url = f"{API}/clients/acme/refresh"
+            request = {"only": "missing", "request_key": "same-refresh"}
+            reply = client.post(url, json=request)
+            assert reply.status_code == 202, reply.text
+            partial = reply.json()
+            assert [job["project_id"] for job in partial["jobs"]] == [accepted["id"]]
+            refusals = {row["project"]: row["detail"] for row in partial["refused"]}
+            assert "queue is full" in refusals[queued_out["id"]]
+            assert "Import the project first" in refusals[blocked["id"]]
+        finally:
+            release.set()
+        job = wait(client, partial["jobs"][0]["id"])
+        replay = client.post(url, json=request).json()
+        assert replay["group"] == partial["group"]
+        assert [found["id"] for found in replay["jobs"]] == [job["id"]]
+        assert replay["refused"] == partial["refused"]
+        assert len(client.get(f"{API}/jobs").json()) == 1
+        assert client.post(url, json={**request, "only": "all"}).status_code == 409
 
 
 def test_live_meta_and_a_live_run_capped_at_20(client: TestClient) -> None:

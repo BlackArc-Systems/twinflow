@@ -1,0 +1,111 @@
+.ws-reports summary {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  padding: 9px 12px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.ws-reports summary::-webkit-details-marker {
+  display: none;
+}
+.ws-reports summary::after {
+  content: "+";
+  margin-left: auto;
+}
+.ws-reports[open] summary::after {
+  content: "−";
+}
+.ws-reports button {
+  width: 100%;
+}
+.ws-reports summary:hover {
+  background: var(--ba-sidebar-hover);
+}
+@media (min-width: 541px) and (max-width: 1099px) {
+  .ws-twin .ws-reports summary {
+    font-size: 0;
+    gap: 0;
+    justify-content: center;
+    padding-inline: 0;
+  }
+}
+@media (min-width: 541px) and (max-width: 800px) {
+  .ws-reports summary {
+    font-size: 0;
+    gap: 0;
+    justify-content: center;
+    padding-inline: 0;
+  }
+}
+.ws-project-context {
+  display: flex;
+  gap: 6px 18px;
+  flex-wrap: wrap;
+  align-items: center;
+  background: var(--ba-surface);
+  border-bottom: 1px solid var(--ba-rule);
+  padding: 12px clamp(14px, 3vw, 38px);
+  color: var(--ba-body-2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.ws-project-context > * {
+  min-width: 0;
+}
+.ws-project-context .ws-link {
+  display: inline;
+}
+.ws-proposal-fields {
+  border: 1px solid var(--ba-rule);
+  border-radius: var(--ba-radius-control);
+  padding: 12px;
+  margin: 16px 0;
+  min-width: 0;
+}
+.ws-proposal-fields input[type="checkbox"] {
+  width: auto;
+}
+.ws-proposal-fields .ws-field {
+  margin-top: 12px;
+}
+
+.ws-shell .ws-evidence-source {
+  display: inline-block;
+  min-height: 24px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--ba-link);
+  overflow-wrap: anywhere;
+}
+.ws-shell .ws-evidence-source:hover {
+  color: var(--ba-link);
+}
+.ws-erp-evidence {
+  margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+.ws-erp-evidence form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+}
+.ws-erp-evidence label {
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 280px;
+}
+.ws-erp-evidence .ws-issues-table {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 12px 0;
+}
+.ws-erp-evidence .ws-issues-table td {
+  min-width: 100px;
+  overflow-wrap: anywhere;
+}
+.ws-erp-evidence .ws-actions {
+  flex-wrap: wrap;
+}

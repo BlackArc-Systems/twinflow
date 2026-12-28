@@ -1,3 +1,4 @@
+import { keys } from "../scope";
 // Run history: find a run, read its answer without opening it, pick runs to compare
 // (DESIGN.md workspace-process 4.3). Filters live in the URL; the list polls while any
 // run is going.
@@ -5,7 +6,8 @@ import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { EmptyState } from "../../decision/primitives";
 import { runsApi, type RunRow } from "../api";
-import { navigate, type HistoryFilters } from "../routes";
+import { navigate, routeHref, type HistoryFilters } from "../routes";
+import { WorkspaceLink } from "../WorkspaceLink";
 import {
   changeLabel,
   filtersFromParams,
@@ -20,14 +22,16 @@ const PAGE = 50;
 
 export function HistoryPage(props: { filters: HistoryFilters }) {
   const filters = filtersFromParams(props.filters);
+  const { client, project, role } = filters;
+  const scope = { client, project, role };
   const [picked, setPicked] = useState<RunRow[]>([]);
   const facets = useQuery({
-    queryKey: ["run-facets", filters.project ?? ""],
-    queryFn: () => runsApi.facets(filters.project),
+    queryKey: keys.facets(scope),
+    queryFn: () => runsApi.facets(scope),
     retry: false,
   });
   const runs = useInfiniteQuery({
-    queryKey: ["runs", filters],
+    queryKey: keys.history(filters),
     queryFn: ({ pageParam }) =>
       runsApi.list({ ...filters, limit: PAGE, before: pageParam || undefined }),
     initialPageParam: "",
@@ -74,6 +78,18 @@ export function HistoryPage(props: { filters: HistoryFilters }) {
           New run
         </button>
       </div>
+      {(client || role) && (
+        <p>
+          {client && (
+            <WorkspaceLink href={routeHref("client", { id: client })}>
+              Return to portfolio
+            </WorkspaceLink>
+          )}
+          {role && <> · Recorded staff role {role.slice("role:".length)}</>}
+          {" · "}
+          <WorkspaceLink href={routeHref("history")}>All runs</WorkspaceLink>
+        </p>
+      )}
       <RunFilters
         filters={filters}
         facets={facets.data}

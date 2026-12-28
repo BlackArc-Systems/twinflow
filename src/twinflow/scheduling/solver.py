@@ -125,15 +125,21 @@ def solve_prepared(
     The solver runs on the compiled problem with `compiled.profile.objective`.
     """
     compiled = prepared.compiled
-    if compiled is None or prepared.issues:
-        return _refused(solver, prepared.issues, compiled)
-    missing = sorted(prepared.features - solver.capabilities)
-    if missing:
-        issues = [_unsupported(solver, f) for f in missing]
+    issues = preflight_issues(prepared, solver)
+    if compiled is None or issues:
         return _refused(solver, issues, compiled, prepared.features)
     context = _context(prepared.request, solver, budget, seed, warm_start)
     schedule = _run(solver, compiled, budget, context)
     return _checked(prepared.request, compiled, prepared.features, schedule)
+
+
+def preflight_issues(prepared: Prepared, solver: Solver) -> tuple[ScheduleIssue, ...]:
+    """The same structural and capability refusals used at dispatch."""
+    if prepared.issues:
+        return prepared.issues
+    return tuple(
+        _unsupported(solver, feature) for feature in sorted(prepared.features - solver.capabilities)
+    )
 
 
 def check_schedule(prepared: Prepared, schedule: Schedule) -> SolveResult:

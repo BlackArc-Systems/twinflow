@@ -209,7 +209,8 @@ def test_a_rebuild_changes_nothing() -> None:
     env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
     done = subprocess.run(  # noqa: S603  (fixed command, no user input)
         [
-            uv, "run", "--with", "nbclient", "--with", "ipykernel", "--with", "nbformat",
+            uv, "run", "--isolated", "--locked",
+            "--with", "nbclient", "--with", "ipykernel", "--with", "nbformat",
             "python", str(SHOWCASE / "build_notebooks.py"), "--check", *BUSINESSES,
         ],
         cwd=ROOT, env=env, capture_output=True, text=True, timeout=1800, check=False,

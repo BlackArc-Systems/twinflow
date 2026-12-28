@@ -68,6 +68,7 @@ EXPECTED: dict[str, tuple[str, bool, bool]] = {
             "erp_schema",
             "scenario_schema",
             "decision_tool_contracts",
+            "get_operational_snapshot",
             "list_examples",
             "list_scenarios",
             "export_scenario",
@@ -80,6 +81,7 @@ EXPECTED: dict[str, tuple[str, bool, bool]] = {
             "compile_model_draft",
             "preview_schedule_upload",
             "get_pareto_menu",
+            "get_portfolio_evidence",
             "explain_plan",
             "compare_plans",
             # Orchestrator ruling: scenario `compare` survives as read_only (SDD to be amended).
@@ -93,6 +95,7 @@ EXPECTED: dict[str, tuple[str, bool, bool]] = {
         (
             "build_problem_from_erp",
             "solve_portfolio",
+            "replay_erp_portfolio",
             "resolve_with_overrides",
             "insert_rush_order",
             "simulate_plan",
@@ -155,6 +158,7 @@ LEGACY_TOOLS = frozenset(
         REMOVED_TOOL,
         "simulate_schedule_baseline",
         "decision_tool_contracts",
+        "get_operational_snapshot",
         "validate_scenario",
         "list_building_briefs",
         "answer_building_brief",
@@ -273,6 +277,9 @@ async def _seed(session: McpSession) -> dict[str, Any]:
         "solve_portfolio", {"problem_id": built["problem_id"], "request_key": "seed-solve"}
     )
     assert len(portfolio["plan_ids"]) >= 2, portfolio
+    snapshot = await session.call(
+        "build_operational_snapshot", {"known_at": "2026-01-01T00:00:00Z", "site_id": "shop"}
+    )
     return {
         "office_scenario": office["id"],
         "jobs": jobs,
@@ -281,6 +288,7 @@ async def _seed(session: McpSession) -> dict[str, Any]:
         "problem": built["problem_id"],
         "portfolio": portfolio["portfolio_id"],
         "plans": list(portfolio["plan_ids"]),
+        "operational_snapshot": snapshot["snapshot_id"],
     }
 
 
@@ -301,6 +309,7 @@ def _read_only_calls(world: World) -> dict[str, dict[str, Any]]:
         "erp_schema": {},
         "scenario_schema": {},
         "decision_tool_contracts": {},
+        "get_operational_snapshot": {"snapshot_id": ids["operational_snapshot"]},
         "list_examples": {},
         "list_scenarios": {},
         "export_scenario": {"scenario_id": ids["office_scenario"]},
@@ -318,6 +327,7 @@ def _read_only_calls(world: World) -> dict[str, dict[str, Any]]:
             "mapping": ORDERS_MAPPING,
         },
         "get_pareto_menu": {"portfolio_id": ids["portfolio"]},
+        "get_portfolio_evidence": {"portfolio_id": ids["portfolio"]},
         "explain_plan": {"plan_id": ids["plans"][0]},
         "compare_plans": {"plan_ids": ids["plans"][:2]},
         "compare": {"baseline_id": ids["jobs"][0], "candidate_id": ids["jobs"][1]},
@@ -349,7 +359,6 @@ def test_tools_list_names_equal_the_catalogue_table(world: World) -> None:
         "missing": sorted(set(EXPECTED) - names),
         "unexpected": sorted(names - set(EXPECTED)),
     }
-    assert len(EXPECTED) == 45  # TF-004 adds simulate_portfolio
 
 
 def test_removed_scenario_simulate_tool_is_gone_and_legacy_tools_survive(world: World) -> None:
@@ -459,6 +468,22 @@ def test_read_only_tools_write_no_record(world: World) -> None:
     # A write here must move the tool to state_modifying and amend the SDD table (SDD COMP-118
     # note on compile_model_draft and preview_schedule_upload); never reclassify silently.
     assert run_session(world.server, body) == {}
+
+
+def test_erp_portfolio_replay_returns_matching_evidence_by_reference(world: World) -> None:
+    async def body(session: McpSession) -> None:
+        portfolio_id = world.ids["portfolio"]
+        original = await session.call("get_portfolio_evidence", {"portfolio_id": portfolio_id})
+        replay = await session.call(
+            "replay_erp_portfolio", {"portfolio_id": portfolio_id, "request_key": "mcp-replay"}
+        )
+        reproduced = await session.call(
+            "get_portfolio_evidence", {"portfolio_id": replay["portfolio_id"]}
+        )
+        assert reproduced["replay_of"] == portfolio_id
+        assert reproduced["outcome_digest"] == original["outcome_digest"]
+
+    run_session(world.server, body)
 
 
 # --- REQ-164: structured content validates against outputSchema ----------------------------

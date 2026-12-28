@@ -21,8 +21,13 @@ MoveKind = Literal["period", "decision", "event"]
 MOVE_KINDS: tuple[str, ...] = get_args(MoveKind)
 
 LEDGER_PARTS: tuple[str, ...] = ("revenue", "production", "setup", "holding", "lost_sales", "late")
+_LEDGER_FIELDS = tuple((part, f"ledger.{part}") for part in LEDGER_PARTS)
 
 _EMPTY: Mapping[str, Any] = MappingProxyType({})
+
+
+def _empty() -> Mapping[str, Any]:
+    return _EMPTY
 
 
 class RecordError(ValueError):
@@ -30,16 +35,21 @@ class RecordError(ValueError):
 
 
 def _finite(value: object, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise RecordError(f"{name} must be a number, got {value!r}")
-    number = float(value)
+    if type(value) is float:
+        number = value
+    else:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise RecordError(f"{name} must be a number, got {value!r}")
+        number = float(value)
     if not math.isfinite(number):
         raise RecordError(f"{name} is {value!r}; numbers must be finite")
     return number
 
 
 def _whole(value: object, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int | float):
+    if type(value) is int:
+        return value
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise RecordError(f"{name} must be a whole number, got {value!r}")
     if isinstance(value, float) and not value.is_integer():
         raise RecordError(f"{name} must be a whole number, got {value!r}")
@@ -47,7 +57,7 @@ def _whole(value: object, name: str) -> int:
 
 
 def _frozen(values: Mapping[str, Any]) -> Mapping[str, Any]:
-    return MappingProxyType(dict(values))
+    return MappingProxyType(dict(values)) if values else _EMPTY
 
 
 def _floats(values: Mapping[str, object], name: str) -> Mapping[str, float]:
@@ -55,6 +65,8 @@ def _floats(values: Mapping[str, object], name: str) -> Mapping[str, float]:
 
 
 def _ints(values: Mapping[str, object], name: str) -> Mapping[str, int]:
+    if values is _EMPTY:
+        return _EMPTY
     return _frozen({str(k): _whole(v, f"{name}[{k!r}]") for k, v in values.items()})
 
 
@@ -68,6 +80,8 @@ def _setups(values: Mapping[str, object]) -> Mapping[str, str | None]:
 
 
 def _extras(values: Mapping[str, object]) -> Mapping[str, float | str]:
+    if values is _EMPTY:
+        return _EMPTY
     return _frozen(
         {
             str(k): v if isinstance(v, str) else _finite(v, f"extra[{k!r}]")
@@ -86,13 +100,13 @@ class Snapshot:
 
     t: float
     period: int
-    stock: Mapping[str, float] = field(default=_EMPTY)
-    setup: Mapping[str, str | None] = field(default=_EMPTY)
-    queue: Mapping[str, int] = field(default=_EMPTY)
+    stock: Mapping[str, float] = field(default_factory=_empty)
+    setup: Mapping[str, str | None] = field(default_factory=_empty)
+    queue: Mapping[str, int] = field(default_factory=_empty)
     wip: int = 0
     open_orders: int = 0
-    labor: Mapping[str, int] = field(default=_EMPTY)
-    extra: Mapping[str, float | str] = field(default=_EMPTY)
+    labor: Mapping[str, int] = field(default_factory=_empty)
+    extra: Mapping[str, float | str] = field(default_factory=_empty)
 
     def __post_init__(self) -> None:
         put = object.__setattr__
@@ -130,8 +144,12 @@ class Ledger:
     late: float = 0.0
 
     def __post_init__(self) -> None:
-        for part in LEDGER_PARTS:
-            object.__setattr__(self, part, _finite(getattr(self, part), f"ledger.{part}"))
+        put = object.__setattr__
+        for part, name in _LEDGER_FIELDS:
+            value = getattr(self, part)
+            normalized = _finite(value, name)
+            if normalized is not value:
+                put(self, part, normalized)
 
     @property
     def total(self) -> float:

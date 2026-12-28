@@ -11,8 +11,8 @@ import { Cautions } from "../Cautions";
 import { fmtDay } from "../forecast/dates";
 import { TakeawayOf } from "../MoneySection";
 import { ProcessShell, type SectionRef } from "../Shell";
-import type { Portfolio, ProcessRowOk, RoleRow } from "../types";
-import type { RowSource, WsPortfolio, WsProcessRow } from "./client";
+import type { Portfolio, ProcessRowOk } from "../types";
+import type { RowSource, WsPortfolio, WsProcessRow, WsRoleRow } from "./client";
 import { fasterSlower, n1, plural, usd } from "../words";
 
 const SECTIONS: SectionRef[] = [
@@ -251,7 +251,7 @@ function ChangeRank({
               return (
                 <div
                   className="tfp-pf-row"
-                  key={c.rank}
+                  key={c.id ?? c.rank}
                   data-process={c.process}
                 >
                   <span className="tfp-rk">{c.rank}</span>
@@ -480,14 +480,14 @@ function RoleHours({
   const colour = new Map(named.map((p, i) => [p.id, `tfp-p${i + 1}`]));
   const label = new Map(model.processes.map((p) => [p.id, p.label]));
   const rows = [...model.roles].sort((a, b) => b.busy - a.busy);
-  const parts = (r: RoleRow) => {
+  const parts = (r: WsRoleRow) => {
     const out: { key: string; cls: string; hours: number; name: string }[] = [];
     let other = 0;
     for (const b of r.by_process) {
       const cls = colour.get(b.process);
       if (cls)
         out.push({
-          key: b.process,
+          key: b.resource ?? b.process,
           cls,
           hours: b.hours,
           name: label.get(b.process) ?? b.process,

@@ -257,14 +257,59 @@ class TwinflowClient:
     def ingest_events(self, records: list[dict[str, Any]]) -> dict[str, Any]:
         return cast(dict[str, Any], self.request("/data/events", {"records": records}))
 
+    def ingest_source_batch(self, batch: dict[str, Any]) -> dict[str, Any]:
+        return cast(dict[str, Any], self.request("/data/source-batches", batch))
+
+    def operational_source_cursor(self, site_id: str, source: str) -> dict[str, str | None]:
+        query = urlencode({"site_id": site_id, "source": source})
+        return cast(dict[str, str | None], self._send("GET", f"/data/source-cursor?{query}", None))
+
+    def operational_source_batch(self, site_id: str, source: str, batch_id: str) -> dict[str, Any]:
+        query = urlencode({"site_id": site_id, "source": source, "batch_id": batch_id})
+        return cast(dict[str, Any], self._send("GET", f"/data/source-batches?{query}", None))
+
     def build_snapshot(
-        self, known_at: str, freshness_rules: list[dict[str, Any]] | None = None
+        self,
+        known_at: str,
+        freshness_rules: list[dict[str, Any]] | None = None,
+        *,
+        site_id: str | None = None,
+        authority_revision: str | None = None,
+        field_authority: dict[str, dict[str, str]] | None = None,
+        decision_profile_id: str | None = None,
+        historical: bool = False,
     ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"known_at": known_at, "freshness_rules": freshness_rules or []}
+        payload.update(
+            (key, value)
+            for key, value in (
+                ("site_id", site_id),
+                ("authority_revision", authority_revision),
+                ("field_authority", field_authority),
+                ("decision_profile_id", decision_profile_id),
+                ("historical", True if historical else None),
+            )
+            if value is not None
+        )
+        return cast(dict[str, Any], self.request("/data/snapshots", payload))
+
+    def operational_snapshot(self, snapshot_id: str) -> dict[str, Any]:
+        return cast(dict[str, Any], self.request(f"/data/snapshots/{quote(snapshot_id, safe='')}"))
+
+    def forecast_demand(self, request: dict[str, Any]) -> dict[str, Any]:
+        return cast(dict[str, Any], self.request("/data/demand-forecasts", request))
+
+    def get_demand_forecast(self, forecast_id: str) -> dict[str, Any]:
         return cast(
-            dict[str, Any],
-            self.request(
-                "/data/snapshots", {"known_at": known_at, "freshness_rules": freshness_rules or []}
-            ),
+            dict[str, Any], self.request(f"/data/demand-forecasts/{quote(forecast_id, safe='')}")
+        )
+
+    def calibrate(self, request: dict[str, Any]) -> dict[str, Any]:
+        return cast(dict[str, Any], self.request("/data/calibrations", request))
+
+    def get_calibration(self, calibration_id: str) -> dict[str, Any]:
+        return cast(
+            dict[str, Any], self.request(f"/data/calibrations/{quote(calibration_id, safe='')}")
         )
 
     def schedule(
@@ -275,6 +320,18 @@ class TwinflowClient:
             dict[str, Any],
             self.request(
                 "/schedules", {"request": request, "backend": backend, "time_limit": time_limit}
+            ),
+        )
+
+    def schedule_preflight(
+        self, request: dict[str, Any], *, backend: str = "baseline", time_limit: float = 10
+    ) -> dict[str, Any]:
+        """Check a draft's solver requirements without dispatching it."""
+        return cast(
+            dict[str, Any],
+            self.request(
+                "/schedules/preflight",
+                {"request": request, "backend": backend, "time_limit": time_limit},
             ),
         )
 
@@ -325,6 +382,19 @@ class TwinflowClient:
             "seed": seed,
         }
         return cast(dict[str, Any], self.request("/plans/portfolio", body))
+
+    def get_portfolio_evidence(self, portfolio_id: str) -> dict[str, Any]:
+        """Get a committed ERP portfolio's input lineage and candidate content digests."""
+        path = f"/portfolios/{quote(portfolio_id, safe='')}/evidence"
+        return cast(dict[str, Any], self.request(path))
+
+    def replay_erp_portfolio(self, portfolio_id: str, *, request_key: str) -> dict[str, Any]:
+        """Replay from exact recorded ERP inputs and verify the stored decision digest."""
+        path = f"/portfolios/{quote(portfolio_id, safe='')}/replay"
+        return cast(
+            dict[str, Any],
+            self.request(path, {"portfolio_id": portfolio_id, "request_key": request_key}),
+        )
 
     def resolve_with_overrides(
         self,

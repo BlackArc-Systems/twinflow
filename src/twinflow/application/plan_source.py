@@ -169,27 +169,60 @@ def _erp_request(
     request = problem.request
     if method == "solve_portfolio":
         return request
-    previous = previous_plan(repository.get("plans", record["previous_plan_id"]))
+    previous_record = repository.get("plans", record["previous_plan_id"])
+    previous = previous_plan(previous_record)
     if method == "resolve_with_overrides":
         overrides = _OVERRIDES.validate_python(record["overrides"])
         return request.model_copy(
             update={"previous_plan": previous, "overrides": request.overrides + overrides}
         )
     if method == "insert_rush_order":
+        records, source = _rush_chain(repository, record, previous_record)
+        if source is not None and source["method"] == "resolve_with_overrides":
+            request = request.model_copy(
+                update={
+                    "overrides": request.overrides + _OVERRIDES.validate_python(source["overrides"])
+                }
+            )
+        snapshot = ErpSnapshot.model_validate(
+            repository.get("erp_snapshots", problem.snapshot_digest)["snapshot"]
+        )
         rush_problem = request.problem.model_copy(
-            update={"jobs": (*request.problem.jobs, _rush_job(repository, record, problem))}
+            update={
+                "jobs": (
+                    *request.problem.jobs,
+                    *(_rush_job(snapshot, row, problem) for row in records),
+                )
+            }
         )
         return request.model_copy(update={"problem": rush_problem, "previous_plan": previous})
     raise _Unrebuildable("The plan's origin method is unknown")
 
 
-def _rush_job(
-    repository: WorkspaceRepository, record: Mapping[str, Any], problem: StoredProblem
-) -> Job:
+def _rush_chain(
+    repository: WorkspaceRepository, record: Mapping[str, Any], parent: dict[str, Any]
+) -> tuple[list[Mapping[str, Any]], Mapping[str, Any] | None]:
+    """Collect injected jobs in solve order, with the resolved plan's constraints if inherited."""
+    records = [record]
+    seen = {record["id"]}
+    while record.get("inherit_source_request") is True:
+        parent_id = parent["id"]
+        if parent_id in seen or parent["problem_digest"] != record["problem_digest"]:
+            raise _Unrebuildable("The rush plan ancestry is inconsistent")
+        if parent["method"] in ("solve_portfolio", "resolve_with_overrides"):
+            return records[::-1], parent
+        if parent["method"] != "insert_rush_order":
+            raise _Unrebuildable("The rush plan's source method is unknown")
+        records.append(parent)
+        seen.add(parent_id)
+        record = parent
+        if record.get("inherit_source_request") is True:
+            parent = repository.get("plans", record["previous_plan_id"])
+    return records[::-1], None
+
+
+def _rush_job(snapshot: ErpSnapshot, record: Mapping[str, Any], problem: StoredProblem) -> Job:
     """The rush job rebuilt from the problem's snapshot and the origin rush order."""
-    snapshot = ErpSnapshot.model_validate(
-        repository.get("erp_snapshots", problem.snapshot_digest)["snapshot"]
-    )
     rush_order = RushOrder.model_validate(record["rush_order"])
     job = build_rush_job(snapshot, problem.profile, rush_order)
     if isinstance(job, tuple):

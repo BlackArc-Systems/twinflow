@@ -722,17 +722,18 @@ def test_concurrent_puts_take_distinct_sequences_and_leave_a_readable_active(
 ) -> None:
     signer = HeldSigner()
     store = SignedArtifactStore(repository, as_signer(signer), clock=clock)
+    second_store = SignedArtifactStore(repository, as_signer(signer), clock=clock)
     refs: list[ArtifactRef] = []
     errors: list[BaseException] = []
 
-    def put(budget: float) -> None:
+    def put(target: SignedArtifactStore, budget: float) -> None:
         try:
-            refs.append(store.put(PROFILES, profile(budget), caller_id=CALLER))
+            refs.append(target.put(PROFILES, profile(budget), caller_id=CALLER))
         except BaseException as exc:  # recorded and asserted below
             errors.append(exc)
 
-    first = threading.Thread(target=put, args=(11.0,))
-    second = threading.Thread(target=put, args=(22.0,))
+    first = threading.Thread(target=put, args=(store, 11.0))
+    second = threading.Thread(target=put, args=(second_store, 22.0))
     first.start()
     assert signer.entered.wait(10)
     second.start()
@@ -747,3 +748,22 @@ def test_concurrent_puts_take_distinct_sequences_and_leave_a_readable_active(
     assert active is not None
     newest = max(refs, key=lambda ref: ref.sequence)
     assert active[1].digest == newest.digest
+
+
+def test_failed_activation_leaves_the_previous_revision_and_retries_cleanly(
+    store: SignedArtifactStore, repository: WorkspaceRepository
+) -> None:
+    first = store.put(PROFILES, profile(11), caller_id=CALLER)
+    with sqlite3.connect(repository.path) as db:
+        db.execute(
+            "CREATE TRIGGER reject_activation BEFORE UPDATE OF body ON records "
+            "WHEN OLD.kind = 'artifact_pointers' "
+            "BEGIN SELECT RAISE(ABORT, 'injected publish failure'); END"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="injected publish failure"):
+            store.put(PROFILES, profile(22), caller_id=CALLER)
+        assert repository.count(PROFILES) == 1
+        active = store.get_active(PROFILES, PlanningProfile)
+        assert active is not None and active[1] == first
+        db.execute("DROP TRIGGER reject_activation")
+    assert store.put(PROFILES, profile(22), caller_id=CALLER).sequence == 2

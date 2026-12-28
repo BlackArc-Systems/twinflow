@@ -67,6 +67,7 @@
 }
 .ws-shell button:focus-visible,
 .ws-shell a:focus-visible,
+.ws-shell summary:focus-visible,
 .ws-dialog button:focus-visible {
   outline: 2px solid var(--ba-focus);
   outline-offset: 2px;
@@ -734,6 +735,12 @@
   padding: 22px;
   max-height: 600px;
   color: var(--ba-body);
+}
+.ws-source-receipt {
+  overflow-wrap: anywhere;
+}
+.ws-source-receipt summary {
+  min-height: 44px;
 }
 .ws-map {
   padding-bottom: 10px;
@@ -3822,36 +3829,20 @@
 .ws-enterprise .ws-card {
   min-width: 0;
 }
-.ws-operation-grid,
 .ws-overview-grid {
   display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
   gap: 16px;
   margin-bottom: 16px;
 }
-.ws-operation-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-.ws-overview-grid {
-  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
-}
-.ws-operation-card {
-  display: flex;
-  flex-direction: column;
-}
-.ws-operation-icon {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  margin-bottom: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--ba-radius-control);
-  color: var(--ba-medium);
-}
 .ws-operation-links {
-  display: grid;
-  gap: 8px;
-  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 12px 0 20px;
+}
+.ws-operation-links .ws-link {
+  min-height: 32px;
 }
 .ws-enterprise a.ws-link {
   display: inline-flex;
@@ -3915,11 +3906,6 @@
 .ws-issue-pages {
   margin-top: 12px;
 }
-@media (max-width: 1200px) {
-  .ws-operation-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
 @media (max-width: 800px) {
   .ws-sidebar nav,
   .ws-sidebar .ws-overview-nav {
@@ -3933,7 +3919,6 @@
   }
 }
 @media (max-width: 540px) {
-  .ws-operation-grid,
   .ws-contract-facts {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -3943,4 +3928,50 @@
 }
 .ws-contract-fact {
   display: contents;
+}
+
+.ws-mobile-menu {
+  display: none;
+}
+
+@media (max-width: 540px) {
+  .ws-shell {
+    flex-direction: column;
+  }
+  .ws-shell .ws-mobile-menu {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 10px 16px;
+    border: 0;
+    background: var(--ba-sidebar-bg);
+    color: var(--ba-sidebar-strong);
+    text-align: left;
+  }
+  .ws-shell .ws-sidebar {
+    display: none;
+    width: 100%;
+    height: auto;
+    padding: 8px 16px 20px;
+    position: static;
+  }
+  .ws-shell .ws-sidebar[data-mobile-open="true"] {
+    display: flex;
+  }
+  .ws-shell .ws-sidebar .ws-brand {
+    display: none;
+  }
+  .ws-shell .ws-sidebar nav button {
+    justify-content: flex-start;
+    padding: 10px;
+    font-size: 14px;
+  }
+  .ws-shell .ws-sidebar .ws-nav-label {
+    display: block !important;
+    font-size: 11px;
+  }
+  .ws-topbar-actions > .ws-help-link {
+    display: inline-flex;
+  }
 }

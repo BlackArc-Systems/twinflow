@@ -68,7 +68,7 @@ _NO_THINGS: Mapping[str, ThingEconomics] = MappingProxyType({})
 class Economics:
     """The parsed section. `thing(id)` gives all-zero money for a thing it does not know."""
 
-    things: Mapping[str, ThingEconomics] = field(default=_NO_THINGS)
+    things: Mapping[str, ThingEconomics] = field(default_factory=lambda: _NO_THINGS)
     setup: SetupEconomics = field(default_factory=SetupEconomics)
 
     def thing(self, thing_id: str) -> ThingEconomics:

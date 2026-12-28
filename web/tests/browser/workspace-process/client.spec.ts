@@ -50,6 +50,64 @@ function runJob(id: string, project: string, status: string): Json {
   };
 }
 
+test("portfolio role history preserves scope through pagination and evidence links", async ({
+  page,
+}) => {
+  const portfolio = served();
+  const role = portfolio.roles[0];
+  role.id = `role:${role.label.toLowerCase()}`;
+  const queries: URLSearchParams[] = [];
+  await mockWorkspace(page, {
+    extra: async (route, method, path) => {
+      if (method !== "GET") return false;
+      if (path === "/clients/acme/portfolio") {
+        await json(route, portfolio);
+        return true;
+      }
+      if (path === "/jobs") {
+        const query = new URL(route.request().url()).searchParams;
+        queries.push(query);
+        const older = query.has("before");
+        await route.fulfill({
+          json: [
+            runJob(older ? "older-role" : "newer-role", "acme", "completed"),
+          ],
+          headers: older ? {} : { "X-Next-Cursor": "9" },
+        });
+        return true;
+      }
+      if (path === "/jobs/older-role") {
+        await json(route, runJob("older-role", "acme", "completed"));
+        return true;
+      }
+      return false;
+    },
+  });
+  await page.goto(`${WEB}/?page=client&id=acme`);
+  await page
+    .getByTestId("role-hours")
+    .getByRole("link", { name: role.label })
+    .click();
+  await expect(
+    page.getByText(`Recorded staff role ${role.label.toLowerCase()}`),
+  ).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Show older runs" }).click();
+  await page.locator('a[href="?page=run-result&id=older-role"]').click();
+  await expect(page).toHaveURL(/page=run-result&id=older-role$/);
+  await page.goBack();
+  await expect(
+    page.getByRole("link", { name: "Return to portfolio" }),
+  ).toBeVisible();
+  expect(queries.some((query) => query.get("before") === "9")).toBe(true);
+  expect(
+    queries.every(
+      (query) =>
+        query.get("client") === "acme" && query.get("role") === role.id,
+    ),
+  ).toBe(true);
+});
+
 test("open a client, run the out of date again, the totals refresh", async ({
   page,
 }) => {
@@ -178,7 +236,9 @@ test("open a client, run the out of date again, the totals refresh", async ({
   await head
     .getByRole("button", { name: "Run the 2 out of date again" })
     .click();
-  expect(refreshBodies).toEqual([{ only: "stale" }]);
+  expect(refreshBodies).toEqual([
+    { only: "stale", request_key: expect.any(String) },
+  ]);
   await expect(head.getByRole("status")).toContainText(/Running \d of 2/);
   await expect(
     head.getByRole("progressbar", { name: "Runs done" }),

@@ -16,7 +16,6 @@ in working time, the same for every scenario of a replication. Draws are keyed b
 
 from __future__ import annotations
 
-import hashlib
 import math
 import multiprocessing
 import os
@@ -27,6 +26,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -491,10 +491,14 @@ class EngineModel:
 
 def load_engine(compiled: CompiledProcess, workdir: Path) -> EngineModel:
     """Validate and compile the model dict through the plant loader."""
+    return EngineModel(compiled, _load_driver(dump_document(compiled.model), workdir))
+
+
+def _load_driver(model: str, workdir: Path) -> RunDriver:
     workdir.mkdir(parents=True, exist_ok=True)
     path = workdir / "model.yaml"
-    path.write_text(dump_document(compiled.model), encoding="utf-8")
-    return EngineModel(compiled, RunDriver(load_model(str(path))))
+    path.write_text(model, encoding="utf-8")
+    return RunDriver(load_model(str(path)))
 
 
 def run_replication(
@@ -587,25 +591,21 @@ class _RepTask:
 
 
 RepResult = tuple[list[OpRecord], list[JobRecord], bool, dict[str, float]]
-_ENGINES: dict[str, tuple[EngineModel, Path]] = {}  # per worker: model digest -> engine
 _POOL: ProcessPoolExecutor | None = None
 _POOL_SIZE = 0
 
 
-def _engine_for(compiled: CompiledProcess) -> tuple[EngineModel, Path]:
-    text = dump_document(compiled.model)
-    key = hashlib.sha256(text.encode()).hexdigest()
-    if key not in _ENGINES:
-        if len(_ENGINES) > 16:
-            _ENGINES.clear()
-        folder = Path(tempfile.mkdtemp(prefix="twinflow-process-"))
-        _ENGINES[key] = (load_engine(compiled, folder), folder)
-    return _ENGINES[key]
+@lru_cache(maxsize=16)
+def _driver_for(model: str) -> RunDriver:
+    """Cache the reusable engine graph in memory and discard its staging file."""
+    with tempfile.TemporaryDirectory(prefix="twinflow-process-model-") as folder:
+        return _load_driver(model, Path(folder))
 
 
 def _one_rep(task: _RepTask, rep: int, workdir: str | None) -> RepResult:
-    engine, folder = _engine_for(task.compiled)
-    with tempfile.TemporaryDirectory(prefix="rep-", dir=workdir or folder) as tmp:
+    compiled = task.compiled
+    engine = EngineModel(compiled, _driver_for(dump_document(compiled.model)))
+    with tempfile.TemporaryDirectory(prefix="twinflow-process-rep-", dir=workdir) as tmp:
         return run_replication(
             engine,
             seed=task.seed,

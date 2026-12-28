@@ -4,6 +4,7 @@
 // them (older files, other domains) falls back to the job row.
 import { fmtDayYear } from "../process/forecast/dates";
 import { runsApi, type RunJob } from "./api";
+import { ArtifactButton } from "./ArtifactButton";
 import { KindTag } from "./KindTag";
 import { routeHref } from "./routes";
 
@@ -99,7 +100,7 @@ export function RunHeader(props: {
   return (
     <div className="ws-runhead">
       <div>
-        <a className="ws-runhead-back" href={routeHref("history")}>
+        <a className="ws-runhead-back" href={history}>
           ← Run history
         </a>
         <div className="ws-runhead-facts">
@@ -135,9 +136,15 @@ export function RunHeader(props: {
           Compare with…
         </a>
         {done && (
-          <a className="tf-btn" href={runsApi.exportUrl(job.id)} download>
-            Export HTML
-          </a>
+          <ArtifactButton
+            key={job.id}
+            className="tf-btn"
+            path={runsApi.exportUrl(job.id)}
+            filename={`experiment-${job.id}.json`}
+            type="application/json"
+          >
+            Export JSON
+          </ArtifactButton>
         )}
       </div>
     </div>

@@ -3,12 +3,51 @@
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Event
+from typing import Any
 
 from fastapi.testclient import TestClient
-from process_api_helpers import API, OLDER_STATE, ROOT, imported, run, upload, wait
+from process_api_helpers import (
+    API,
+    FILES,
+    OLDER_STATE,
+    ROOT,
+    STATE,
+    WHATIF,
+    imported,
+    run,
+    upload,
+    wait,
+)
 from tests.fakes.process_port import FakeProcessPort
 
+from twinflow.application.repository import WorkspaceRepository
 from twinflow.service.app import create_app
+from twinflow.service.settings import ServiceSettings
+
+
+def test_history_facets_include_values_beyond_the_first_repository_page(tmp_path: Path) -> None:
+    repository = WorkspaceRepository(tmp_path)
+    repository.create(
+        "jobs",
+        "old",
+        {
+            "id": "old",
+            "domain": "process",
+            "status": "completed",
+            "state_as_of": "2020-12-01",
+            "whatif": {"id": "old-change", "label": "Old change"},
+        },
+    )
+    for number in range(1000):
+        identity = f"job-{number}"
+        repository.create(
+            "jobs", identity, {"id": identity, "domain": "process", "status": "completed"}
+        )
+    with TestClient(create_app(ROOT / "examples", workspace_root=tmp_path)) as client:
+        result = client.get(f"{API}/jobs/facets").json()
+        assert result["as_of"] == ["2020-12-01", None]
+        assert result["whatifs"] == [{"id": "old-change", "label": "Old change"}]
 
 
 def test_a_whatif_is_checked_kept_and_saved(client: TestClient) -> None:
@@ -138,6 +177,90 @@ def test_stack_runs_no_change_and_one_run_with_every_whatif(client: TestClient) 
         ],
     }
     assert wait(client, stacked["id"])["status"] == "completed"
+
+
+def test_group_capacity_refusal_creates_no_jobs(tmp_path: Path) -> None:
+    app = create_app(
+        ROOT / "examples",
+        workspace_root=tmp_path,
+        settings=ServiceSettings(max_active_jobs=1),
+        process_port=FakeProcessPort(),
+    )
+    with TestClient(app) as client:
+        project_id = imported(client)["id"]
+        response = client.post(
+            f"{API}/projects/{project_id}/runs",
+            json={"request": "improve", "whatifs": [None, "cfo-covered"], "request_key": "group"},
+        )
+        assert response.status_code == 409
+        assert client.get(f"{API}/jobs").json() == []
+
+
+def test_history_summary_keeps_headline_and_cursor_with_detail_by_id(client: TestClient) -> None:
+    project = imported(client)
+    jobs = run(client, project["id"], "summary", whatifs=[None, "cfo-covered"])["jobs"]
+    for job in jobs:
+        assert wait(client, job["id"])["status"] == "completed"
+
+    response = client.get(f"{API}/jobs", params={"summary": True, "limit": 1})
+    summary = response.json()[0]
+    detail = client.get(f"{API}/jobs/{summary['id']}").json()
+    assert summary["sentence"] == detail["sentence"] and summary["level"] == detail["level"]
+    assert summary["result"] is None and detail["result"]["headline"]
+    next_page = client.get(
+        f"{API}/jobs", params={"summary": True, "before": response.headers["X-Next-Cursor"]}
+    )
+    assert next_page.json()[0]["id"] != summary["id"]
+
+
+def test_saved_setup_and_admitted_inputs_survive_live_edits(tmp_path: Path) -> None:
+    started, release = Event(), Event()
+    observed: dict[str, bytes] = {}
+
+    class RecordingPort(FakeProcessPort):
+        def run_project(self, folder: Path, **options: Any) -> dict[str, Any]:
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("test did not release the process port")
+            observed["labor"] = (folder / "data/labor.csv").read_bytes()
+            observed["state"] = options["state"].read_bytes()
+            observed["whatif"] = options["whatifs"][0].read_bytes()
+            return super().run_project(folder, **options)
+
+    labor = b"role,people\nengineer,3\n"
+    app = create_app(ROOT / "examples", workspace_root=tmp_path, process_port=RecordingPort())
+    with TestClient(app) as client:
+        project_id = imported(client, {**FILES, "acme/data/labor.csv": labor})["id"]
+        project_files = f"{API}/projects/{project_id}/files"
+        assert client.put(f"{project_files}/data/labor.csv", content=labor + b"cfo,4\n").is_success
+        request = {"request": "forecast", "state": "s-2026-12-01", "whatifs": ["cfo-covered"]}
+        job = run(client, project_id, "pinned", config_version="c1", **request)["jobs"][0]
+        try:
+            assert started.wait(5)
+            assert client.put(
+                f"{project_files}/state.yaml", content=STATE.replace(b"BO-1043, ", b"")
+            ).is_success
+            assert client.put(
+                f"{project_files}/whatifs/cfo-covered.yaml",
+                content=WHATIF.replace(b"value: 2", b"value: 3"),
+            ).is_success
+        finally:
+            release.set()
+        assert wait(client, job["id"])["status"] == "completed"
+        assert observed == {"labor": labor, "state": STATE, "whatif": WHATIF}
+        again = run(client, project_id, "pinned", config_version="c1", **request)["jobs"][0]
+        assert (again["id"], again["input_digest"]) == (job["id"], job["input_digest"])
+        stale = client.post(
+            f"{API}/projects/{project_id}/runs",
+            json={
+                **request,
+                "config_version": "c1",
+                "source_run_id": job["id"],
+                "request_key": "edited-source",
+            },
+        )
+        assert stale.status_code == 409
+        assert "Forecast inputs changed" in stale.json()["detail"]
 
 
 def test_run_refusals_are_plain(client: TestClient) -> None:
@@ -334,7 +457,7 @@ NEWER_STATE = b"as_of: 2026-12-02\nopen_jobs: data/open-jobs.csv\n"
 NEWER_TABLE = b"id,step,due\nBO-2001,post,2026-12-30\n"
 
 
-def test_a_kept_state_keeps_the_tables_it_names(client: TestClient, port: FakeProcessPort) -> None:
+def test_a_kept_state_keeps_the_tables_it_names(client: TestClient, tmp_path: Path) -> None:
     from process_api_helpers import FILES, OPEN_JOBS
 
     project = imported(client, {**FILES, "acme/state.yaml": TABLE_STATE})
@@ -346,6 +469,8 @@ def test_a_kept_state_keeps_the_tables_it_names(client: TestClient, port: FakePr
         ("t2", "s-2026-12-02", NEWER_TABLE),
     ):
         job = run(client, pid, key, request="forecast", state=state)["jobs"][0]
-        wait(client, job["id"])
-        kept: Path = port.calls[-1]["state"]
-        assert (kept.parent / "data" / "open-jobs.csv").read_bytes() == table, state
+        assert wait(client, job["id"])["status"] == "completed"
+        (kept,) = tmp_path.glob(
+            f"**/artifacts/process-inputs/{job['input_digest']}/state/data/open-jobs.csv"
+        )
+        assert kept.read_bytes() == table, state

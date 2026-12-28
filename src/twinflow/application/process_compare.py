@@ -13,6 +13,7 @@ from typing import Any
 
 from twinflow.application.process_runs import as_dict
 from twinflow.application.repository import WorkspaceRepository
+from twinflow.process.forecast_status import forecast_status
 
 # id, label (with {units}), unit, better, chart; the A.3 keys the screens read.
 METRICS: tuple[tuple[str, str, str, str, bool], ...] = (
@@ -46,6 +47,20 @@ class CompareRefused(ValueError):
 
 def _metrics(job: dict[str, Any]) -> dict[str, Any]:
     return as_dict(as_dict(job.get("result")).get("metrics"))
+
+
+def _forecast_orders(forecast: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
+    """Use the published order statuses or the same scenario and bands as _forecast_metrics."""
+    published = forecast.get("jobs")
+    if isinstance(published, list):
+        return {row["id"]: row for row in published}
+    scenarios = forecast.get("scenarios")
+    if not scenarios:
+        return None
+    selected = next((s for s in scenarios if s.get("scenario") == "today"), scenarios[0])
+    if not isinstance(selected.get("jobs"), list):
+        return None
+    return {item["job"]: {"status": forecast_status(item)} for item in selected["jobs"]}
 
 
 def _run_label(job: dict[str, Any]) -> str:
@@ -316,7 +331,10 @@ class ProcessCompare:
             forecast = result.get("forecast") if isinstance(result, dict) else None
             if not isinstance(forecast, dict):
                 return None, 0
-            tables[job["id"]] = {row["id"]: row for row in forecast.get("jobs", [])}
+            orders = _forecast_orders(forecast)
+            if orders is None:
+                return None, 0
+            tables[job["id"]] = orders
         ids = list(dict.fromkeys(k for table in tables.values() for k in table))
         rows, same = [], 0
         for job_id in ids:
@@ -348,8 +366,8 @@ class ProcessCompare:
         best = max(saved, key=lambda run: saved[run])
         if saved[best] == 0:
             return {
-                "lead": "No run saves a late order.",
-                "body": "The differences are smaller moves.",
+                "lead": "No late or at-risk order moved to on time.",
+                "body": "Check the changed commitments against the baseline.",
                 "tone": "same",
             }
         return {

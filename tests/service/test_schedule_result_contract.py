@@ -18,6 +18,8 @@ from fastapi.testclient import TestClient
 
 from twinflow.mcp.catalogue import SPECS
 from twinflow.service.app import create_app
+from twinflow.service.auth import add_token
+from twinflow.service.settings import ServiceSettings
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_PHRASE = "verified=false"
@@ -82,6 +84,48 @@ def test_malformed_request_is_422(client: Any) -> None:
         json={"request": {"schema_version": "1.0"}, "backend": "baseline", "time_limit": 5},
     )
     assert response.status_code == 422
+
+
+def test_preflight_refusals_match_dispatch_and_return_no_schedule(client: Any) -> None:
+    pytest.importorskip("ortools")
+    request = _request()
+    request["problem"]["jobs"][0]["operations"][0]["shift_crossing"] = "finish_unattended"
+    endpoint = "/api/workspace/schedules"
+    body = {"request": request, "backend": "ortools", "time_limit": 5}
+    checked = client.post(f"{endpoint}/preflight", json=body)
+    assert checked.status_code == 200, checked.text
+    result = checked.json()
+    assert result["required_features"] == ["unattended"]
+    assert result["requirements_met"] is False
+    assert [issue["code"] for issue in result["issues"]] == ["unsupported_feature"]
+    assert "id" not in result and "schedule" not in result
+    solved = client.post(endpoint, json=body).json()
+    assert not solved["verified"] and solved["result"]["issues"] == result["issues"]
+    compatible = client.post(f"{endpoint}/preflight", json={**body, "backend": "baseline"}).json()
+    assert compatible["requirements_met"] and compatible["issues"] == []
+
+
+def test_preflight_and_dispatch_enforce_the_same_planning_scope(tmp_path: Path) -> None:
+    tokens = tmp_path / "tokens.json"
+    read = add_token(tokens, caller_id="reader", scopes=["read"], days=None)
+    plan = add_token(tokens, caller_id="planner", scopes=["read", "plan"], days=None)
+    with TestClient(
+        create_app(
+            ROOT / "examples",
+            workspace_root=tmp_path / "ws",
+            settings=ServiceSettings(tokens_file=tokens),
+        )
+    ) as client:
+        base = "/api/workspace/schedules"
+        body = {"request": _request()}
+        reader = {"Authorization": f"Bearer {read}"}
+        assert client.post(base, headers=reader, json=body).status_code == 403
+        assert client.post(f"{base}/preflight", headers=reader, json=body).status_code == 403
+        assert client.get(base, headers=reader).json() == []
+        planner = {"Authorization": f"Bearer {plan}"}
+        assert client.post(f"{base}/preflight", headers=planner, json=body).status_code == 200
+        assert client.post(base, headers=planner, json=body).status_code == 201
+        assert len(client.get(base, headers=reader).json()) == 1
 
 
 @pytest.mark.parametrize(

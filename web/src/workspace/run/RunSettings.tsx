@@ -13,9 +13,9 @@ export function RunSettings(props: {
 }) {
   const { value, onChange } = props;
   const whole = (text: string) => (text.trim() === "" ? NaN : Number(text));
-  const days = [...new Set([...AHEAD, props.suggestedDays])].sort(
-    (a, b) => a - b,
-  );
+  const days = [
+    ...new Set([...AHEAD, props.suggestedDays, value.horizon_days]),
+  ].sort((a, b) => a - b);
   return (
     <div className="ws-box">
       <details className="ws-more">

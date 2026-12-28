@@ -181,13 +181,13 @@ describe("runsApi (B.2, B.3, B.5)", () => {
     expect(rows[0].id).toBe("r-0117");
     expect(page.next).toBe("r-0100");
     expect(calls[0].url).toBe(
-      "/api/workspace/jobs?project=p1&request=forecast&as_of=none&before=r-0120&limit=50",
+      "/api/workspace/jobs?project=p1&request=forecast&as_of=none&before=r-0120&limit=50&summary=true",
     );
   });
 
   it("reads facets, one job, cancels and exports", async () => {
     const calls = serve({ projects: [], as_of: [null], whatifs: [] });
-    await runsApi.facets("p1");
+    await runsApi.facets({ project: "p1" });
     await runsApi.get("r 1");
     await runsApi.cancel("r1");
     expect(calls.map((c) => [c.method, c.url])).toEqual([
@@ -271,8 +271,8 @@ describe("the service's words, normalized to API-NEEDS B", () => {
     expect(rows[0].runs).toBe(30);
     await runsApi.list({ status: "cancelled" });
     expect(calls.map((c) => c.url)).toEqual([
-      "/api/workspace/jobs?status=completed",
-      "/api/workspace/jobs?status=canceled",
+      "/api/workspace/jobs?status=completed&summary=true",
+      "/api/workspace/jobs?status=canceled&summary=true",
     ]);
   });
 

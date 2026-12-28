@@ -18,6 +18,8 @@ Create a caller token registry and set explicit browser/host allowlists before b
 ```bash
 export TWINFLOW_TOKENS_FILE=/etc/twinflow/tokens.json
 twinflow admin token new --caller planner --scopes read,plan --days 90   # prints the token once
+export TWINFLOW_SIGNING_KEY_FILE=/etc/twinflow/signing.key
+twinflow admin signing-key new --out "$TWINFLOW_SIGNING_KEY_FILE"
 export TWINFLOW_ALLOWED_HOSTS='twinflow.internal.example'
 export TWINFLOW_CORS_ORIGINS='https://planner.internal.example'
 python -m twinflow.service.serve --host 0.0.0.0 --port 8000 \
@@ -29,10 +31,10 @@ Clients send `Authorization: Bearer <token>` for every `/api` call and for OpenA
 infrastructure probes. Responses include `X-Correlation-ID`; a client may supply up to 128 safe
 letters, digits, dots, underscores, or hyphens in that header.
 
-Each token belongs to one named caller with the scopes `read` and/or `plan`; the registry stores only
-SHA-256 hashes and is read at startup. Rotate a token by minting a new one, removing the old entry
-and restarting the service. Callers are services, not people. This increment does not provide user identities, roles, SSO, or tenant separation. Run
-separate service processes and workspace directories for separate trust domains.
+Each token belongs to one named service caller with `read`, `plan`, `admin`, or a mix of scopes.
+The registry stores token hashes and is read at startup. Rotate a token by minting a new one,
+removing the old entry and restarting the service. Run separate service processes and workspace
+directories for separate trust domains. See the [hosted pilot identity requirements](../TWINFLOW-DOT-HOSTING.md#identity-and-authorization).
 
 Only one process can own a workspace. A second process exits during application construction.
 After an unclean restart, queued/running experiments become `interrupted` and cancellation
@@ -63,10 +65,29 @@ python -m twinflow.cli.admin restore /backups/twinflow-workspace.zip \
   --workspace /srv/twinflow/restored-workspace
 ```
 
-The archive contains `workspace.sqlite3`, optional `operational-data.sqlite` and `actions.sqlite3`
-when present, fixed-root artifacts, and SHA-256 metadata. Each database is copied through SQLite's
-online backup API while the workspace is quiesced. The output path must be outside the workspace.
-Restore streams data into staging and validates member paths, the exact allowlisted manifest,
-metadata types, sizes, digests, and every SQLite database before installing the staged workspace.
-Run a periodic restore drill; creating an archive alone does not prove recoverability. This
-facility is a local checkpoint, not continuous replication or point-in-time recovery.
+Version 2 archives include the SQLite stores, project uploads, saved process data, run artifacts,
+and published decisions. Restore validates the manifest, data files, database integrity, and
+record counts before installing the staged workspace. Version 1 archives remain readable and
+report which storage roots they omitted. See the [backup and restore guide](../../how-to/back-up-and-restore.md)
+for external configuration and signing keys, and rehearse the recovery workflow periodically.
+This local checkpoint captures a stopped workspace at the time of backup.
+
+## Release candidate and rollback
+
+The `twinflow-release-candidate` CI artifact bundles the installed wheel, the production workspace
+build, locked runtime requirements, version and source revision, CycloneDX inventories for the
+Python runtime lock and web build inputs, local restore measurements in `verification.json`,
+and checksums. Keep the previous
+accepted bundle and a verified pre-upgrade backup with its signing key and service configuration.
+
+1. From the unpacked artifact root, verify `SHA256SUMS` with `sha256sum -c SHA256SUMS` on Linux
+   or `shasum -a 256 -c SHA256SUMS` on macOS. Install the locked requirements and the matching wheel
+   in a fresh environment. Serve the bundle's `web/` with `--web-root` from that installation on
+   the same origin as its API. For versioned workspace builds, startup checks
+   `web/workspace-build.json` against the runtime version before opening the workspace.
+2. Before moving traffic, check `/ready`, compare the authenticated `/api/workspace/runtime`
+   version with `VERSION`, and open a saved workspace link. Sign in, open a completed run, and
+   download its evidence. Keep HTML revalidation and fingerprinted asset caching at the proxy.
+3. If the rehearsal fails, stop the candidate. Restore the pre-upgrade backup into a fresh
+   workspace directory. Serve the previous wheel and its matching `web/` with the saved signing key
+   and configuration. Repeat the checks on the recovered service before moving traffic.

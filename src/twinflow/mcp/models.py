@@ -16,6 +16,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from twinflow.application.artifacts import ArtifactKind
+from twinflow.application.decision_tools import OperationalSnapshotRequest
 from twinflow.application.linear_draft import LinearDraft
 from twinflow.application.solver_port import SolverDescription
 from twinflow.erp.build import RushOrder
@@ -156,9 +157,12 @@ class IngestEventsInput(ToolInput):
     records: tuple[dict[str, Any], ...] = Field(min_length=1, max_length=1000)
 
 
-class BuildOperationalSnapshotInput(ToolInput):
-    known_at: str = Field(min_length=1, max_length=64)
-    freshness_rules: tuple[dict[str, Any], ...] = Field(default=(), max_length=100)
+class BuildOperationalSnapshotInput(OperationalSnapshotRequest, ToolInput):
+    """Known-at replay through the shared operational data contract."""
+
+
+class OperationalSnapshotIdInput(ToolInput):
+    snapshot_id: Ident
 
 
 class QueryEvidenceInput(ToolInput):
@@ -236,6 +240,10 @@ class GetPlanInput(ToolInput):
 
 class PortfolioIdInput(ToolInput):
     portfolio_id: Ident
+
+
+class ReplayErpPortfolioInput(PortfolioIdInput):
+    request_key: Ident
 
 
 class ExplainInput(ToolInput):

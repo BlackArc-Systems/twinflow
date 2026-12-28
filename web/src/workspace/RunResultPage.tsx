@@ -1,9 +1,11 @@
+import { keys } from "./scope";
 // One run (DESIGN.md workspace-process 4.5, BUILD-PLAN W10): the run header, then the view
 // for the run's question from the shared registry (`processViews`, by `result.request`).
 // Runs of other domains keep their domain view. A run that is still going shows its
 // progress and is polled until it is done.
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import type { ForecastResults as ScenarioForecastResults } from "../process/types";
 import "../process/process.css";
 import { EmptyState, Section } from "../decision/primitives";
 import {
@@ -17,6 +19,7 @@ import { domainView } from "./domains";
 import type { ExperimentResult } from "./domains/types";
 import { RunHeader, isRunActive } from "./RunHeader";
 import { routeHref } from "./routes";
+import { isScenarioForecast, ScenarioForecast } from "./ScenarioForecast";
 
 const POLL_MS = 1500;
 
@@ -67,7 +70,7 @@ function OtherDomain({ job }: { job: RunJob }) {
 
 function ProcessRun(props: {
   job: RunJob;
-  result: ProcessViewProps["result"];
+  result: ProcessViewProps["result"] | ScenarioForecastResults;
   builderOpen: boolean;
   onBuilderOpenChange: (open: boolean) => void;
 }) {
@@ -82,8 +85,15 @@ function ProcessRun(props: {
     run: (id) => routeHref("run-result", { id }),
     compare: (id) => routeHref("compare", { ids: [job.id, id], base: job.id }),
     newRun: ({ request, whatif }) =>
-      routeHref("new-run", { project: project ?? undefined, request, whatif }),
+      routeHref("new-run", {
+        project: project ?? undefined,
+        request: request === "forecast" ? request : undefined,
+        whatif,
+        source: whatif ? job.id : undefined,
+      }),
   };
+  if (isScenarioForecast(result))
+    return <ScenarioForecast result={result} project={project} links={links} />;
   return (
     <ProcessResultView
       result={result}
@@ -99,7 +109,7 @@ function ProcessRun(props: {
 export function RunResultPage(props: { runId: string }) {
   const [builderOpen, setBuilderOpen] = useState(false);
   const run = useQuery({
-    queryKey: ["run", props.runId],
+    queryKey: keys.run(props.runId),
     queryFn: () => runsApi.get(props.runId),
     enabled: !!props.runId,
     retry: (count, error) =>
@@ -153,7 +163,9 @@ export function RunResultPage(props: { runId: string }) {
           {result && isProcess && (
             <ProcessRun
               job={job}
-              result={result as ProcessViewProps["result"]}
+              result={
+                result as ProcessViewProps["result"] | ScenarioForecastResults
+              }
               builderOpen={builderOpen}
               onBuilderOpenChange={setBuilderOpen}
             />

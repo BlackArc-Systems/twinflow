@@ -33,7 +33,7 @@ from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from typing import Any, NoReturn, TypeVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from twinflow.application._planning_claims import (
     KeyLocks,
@@ -41,6 +41,12 @@ from twinflow.application._planning_claims import (
     check_seed,
     claim_key,
     input_digest,
+)
+from twinflow.application._planning_lineage import (
+    candidate_evidence,
+    content_digest,
+    engine_versions,
+    portfolio_evidence,
 )
 from twinflow.application._planning_models import (
     Blocked,
@@ -54,6 +60,7 @@ from twinflow.application._planning_models import (
     PlanningError,
     PlanningTimeout,
     PlanPage,
+    PortfolioEvidence,
     PortfolioRecord,
     PortfolioSimulation,
     RushRecord,
@@ -78,10 +85,12 @@ from twinflow.application._planning_simulation import (
     Simulator,
     load_engine,
 )
+from twinflow.application.plan_source import check_plan
 from twinflow.application.planning_artifacts import PlanningArtifacts, Provenance
 from twinflow.application.portfolio_port import PortfolioApi
 from twinflow.application.workspace import Workspace
-from twinflow.erp.build import RushOrder, build_problem_from_erp, build_rush_job
+from twinflow.erp.build import BUILDER_VERSION, RushOrder, build_problem_from_erp, build_rush_job
+from twinflow.erp.digest import snapshot_digest
 from twinflow.erp.profile import PlanningProfile, profile_digest
 from twinflow.erp.schema import ErpSnapshot
 from twinflow.erp.validate import ValidationReport, validate_snapshot
@@ -100,6 +109,7 @@ __all__ = [
     "PlanningError",
     "PlanningService",
     "PlanningTimeout",
+    "PortfolioEvidence",
     "PortfolioRecord",
     "PortfolioSimulation",
     "RushRecord",
@@ -181,6 +191,14 @@ class PlanningService:
         """Release the solve pool without waiting for running solves."""
         self._runner.close()
 
+    def worker_status(self) -> dict[str, int | float | bool | None]:
+        """Expose planning work independently of workspace background jobs."""
+        return {
+            **self._runner.worker_status(),
+            "max_solve_seconds": self._max_solve_seconds,
+            "max_simulate_seconds": self._simulation_limits.max_seconds,
+        }
+
     def claim_lock(self, key: str) -> AbstractContextManager[None]:
         """Serialize in-process duplicates of one claim key, here and in keyed tool calls."""
         return self._locks.hold(key)
@@ -229,7 +247,7 @@ class PlanningService:
         artifacts: PlanningArtifacts | None = None,
     ) -> PortfolioRecord:
         """Solve a stored problem with the TF-003 portfolio; store one plan per candidate."""
-        api = self._api()
+        self._api()
         check_budget(time_budget_seconds)
         check_seed(seed)
         inputs = {
@@ -243,29 +261,154 @@ class PlanningService:
             problem = self._problem(problem_id)
             provenance, k_lookup = self._verified(problem, artifacts)
             budget = self._budget(problem, time_budget_seconds)
-            result = self._runner.run(
-                lambda: api.solve_portfolio(
-                    problem.request,
-                    budget_seconds=budget,
-                    seed=seed,
-                    pipelines=pipelines,
-                    k_lookup=k_lookup,
-                ),
-                budget,
-            )
-            portfolio_id = f"pf-{uuid.uuid4().hex}"
             origin = {
                 "method": "solve_portfolio",
                 "seed": seed,
                 "budget_seconds": budget,
+                "pipelines": pipelines,
                 **provenance,
             }
-            summary, rows = portfolio_records(problem, portfolio_id, result, origin)
-            return f"portfolios/{portfolio_id}", rows, summary
+            return self._solve_erp_portfolio(
+                problem, self._verify_erp_problem(problem), origin, k_lookup
+            )
 
         return self._claimed(
             "solve_portfolio", caller_id, request_key, inputs, compute, PortfolioRecord
         )
+
+    def get_portfolio_evidence(self, portfolio_id: str) -> PortfolioEvidence:
+        """Verify candidate contents and return the recorded inputs for an original ERP solve."""
+        evidence, _, _ = self._load_erp_portfolio(portfolio_id)
+        return evidence
+
+    def _load_erp_portfolio(
+        self, portfolio_id: str
+    ) -> tuple[PortfolioEvidence, StoredProblem, ErpSnapshot]:
+        portfolio = self._get("portfolios", portfolio_id)
+        if "lineage" not in portfolio:
+            raise PlanningError("This portfolio has no recorded ERP solve lineage", code="conflict")
+        evidence = PortfolioEvidence.model_validate(portfolio["lineage"])
+        problem = self._problem(portfolio["problem_id"])
+        snapshot = self._verify_erp_problem(problem)
+        plan_ids = [f"{portfolio_id}:{candidate_id}" for candidate_id in portfolio["candidate_ids"]]
+        candidates = tuple(candidate_evidence(self._get("plans", plan_id)) for plan_id in plan_ids)
+        if (
+            portfolio["id"] != portfolio_id
+            or portfolio["snapshot_digest"] != problem.snapshot_digest
+            or portfolio["problem_digest"] != problem.problem_digest
+            or evidence != portfolio_evidence(problem, snapshot, portfolio, candidates)
+        ):
+            raise PlanningError(
+                "The stored ERP portfolio no longer matches its evidence", code="conflict"
+            )
+        return evidence, problem, snapshot
+
+    def replay_erp_portfolio(
+        self,
+        portfolio_id: str,
+        *,
+        request_key: str,
+        caller_id: str,
+        artifacts: PlanningArtifacts | None = None,
+    ) -> PortfolioRecord:
+        """Solve from the original committed ERP inputs and publish only a matching decision."""
+        self._api()
+
+        def compute() -> Computed[PortfolioRecord]:
+            evidence, problem, snapshot = self._load_erp_portfolio(portfolio_id)
+            versions = engine_versions()
+            if (
+                evidence.builder_version != BUILDER_VERSION
+                or evidence.model_dump(include=set(versions)) != versions
+                or evidence.budget_seconds != self._budget(problem, evidence.budget_seconds)
+            ):
+                raise PlanningError(
+                    "The recorded ERP solver configuration is unavailable", code="conflict"
+                )
+            rebuilt = build_problem_from_erp(snapshot, problem.profile)
+            if (
+                rebuilt.problem_digest != problem.problem_digest
+                or rebuilt.request != problem.request
+            ):
+                raise PlanningError(
+                    "The ERP problem cannot be reproduced from its snapshot", code="conflict"
+                )
+            resolver = artifacts or _LOCAL_ARTIFACTS
+            recorded = Provenance.from_record(evidence.model_dump())
+            provenance, k_lookup = resolver.for_solve(
+                problem.provenance, problem.profile, problem.request.profile, replay=recorded
+            )
+            if provenance != recorded:
+                raise PlanningError(
+                    "The recorded ERP planning artifacts have changed", code="conflict"
+                )
+            origin = {
+                "method": "solve_portfolio",
+                "seed": evidence.seed,
+                "budget_seconds": evidence.budget_seconds,
+                "pipelines": evidence.pipelines,
+                "replay_of": portfolio_id,
+                **provenance.record_fields(),
+            }
+            result_id, rows, result = self._solve_erp_portfolio(problem, snapshot, origin, k_lookup)
+            if rows[0][2]["lineage"]["outcome_digest"] != evidence.outcome_digest:
+                raise PlanningError(
+                    "The replay produced different candidate evidence", code="conflict"
+                )
+            return result_id, rows, result
+
+        return self._claimed(
+            "replay_erp_portfolio",
+            caller_id,
+            request_key,
+            {"portfolio_id": portfolio_id},
+            compute,
+            PortfolioRecord,
+        )
+
+    def _solve_erp_portfolio(
+        self,
+        problem: StoredProblem,
+        snapshot: ErpSnapshot,
+        origin: dict[str, Any],
+        k_lookup: object | None,
+    ) -> Computed[PortfolioRecord]:
+        api = self._api()
+        budget = origin["budget_seconds"]
+        result = self._runner.run(
+            lambda: api.solve_portfolio(
+                problem.request,
+                budget_seconds=budget,
+                seed=origin["seed"],
+                pipelines=origin["pipelines"],
+                k_lookup=k_lookup,
+            ),
+            budget,
+        )
+        portfolio_id = f"pf-{uuid.uuid4().hex}"
+        summary, rows = portfolio_records(problem, portfolio_id, result, origin)
+        portfolio = rows[0][2]
+        portfolio["engine_versions"] = engine_versions()
+        candidates = tuple(candidate_evidence(body) for _, _, body in rows[1:])
+        portfolio["lineage"] = portfolio_evidence(
+            problem, snapshot, portfolio, candidates
+        ).model_dump(mode="json")
+        return f"portfolios/{portfolio_id}", rows, summary
+
+    def _verify_erp_problem(self, problem: StoredProblem) -> ErpSnapshot:
+        row = self._get("erp_snapshots", problem.snapshot_digest)
+        try:
+            snapshot = ErpSnapshot.model_validate(row["snapshot"])
+        except (KeyError, ValidationError):
+            raise PlanningError("The committed ERP snapshot is invalid", code="conflict") from None
+        if (
+            snapshot_digest(snapshot) != problem.snapshot_digest
+            or snapshot.digest not in (None, problem.snapshot_digest)
+            or profile_digest(problem.profile) != problem.provenance.profile_digest
+            or content_digest(problem.request.model_dump(mode="json")) != problem.problem_digest
+        ):
+            raise PlanningError("The committed ERP solve input digest differs", code="conflict")
+        return snapshot
 
     def resolve_with_overrides(
         self,
@@ -339,9 +482,14 @@ class PlanningService:
         api = self._api()
         check_budget(time_budget_seconds)
         check_seed(seed)
+        rush_payload = rush.model_dump(mode="json")
+        # Preserve the idempotency digest for requests saved before material evidence was added.
+        for key in ("bom_id", "material_site_id"):
+            if rush_payload[key] is None:
+                del rush_payload[key]
         inputs = {
             "plan_id": plan_id,
-            "rush": rush.model_dump(mode="json"),
+            "rush": rush_payload,
             "time_budget_seconds": time_budget_seconds,
             "seed": seed,
         }
@@ -350,9 +498,21 @@ class PlanningService:
             plan = self._get("plans", plan_id)
             problem = self._problem(plan["problem_id"])
             provenance, _ = self._verified(problem, artifacts)
-            snapshot = ErpSnapshot.model_validate(
-                self._get("erp_snapshots", problem.snapshot_digest)["snapshot"]
-            )
+            source = check_plan(self._repository, plan_id).plan
+            if (
+                plan.get("verified") is not True
+                or source is None
+                or source.plan_id != plan_id
+                or source.schedule.status not in ("FEASIBLE", "OPTIMAL")
+            ):
+                raise PlanningError(
+                    "The selected source plan has not passed verification", code="plan_unverified"
+                )
+            snapshot = self._verify_erp_problem(problem)
+            if rush.order_id in {job.id for job in source.request.problem.jobs}:
+                raise PlanningError(
+                    "The rush order ID already exists in the source plan", code="conflict"
+                )
             rush_job = build_rush_job(snapshot, problem.profile, rush)
             if isinstance(rush_job, tuple):
                 raise Blocked("The rush order cannot become a job", rush_job)
@@ -360,7 +520,7 @@ class PlanningService:
             previous = previous_plan(plan)
             result = self._runner.run(
                 lambda: api.insert_rush_order(
-                    problem.request, previous, rush_job, budget_seconds=budget, seed=seed
+                    source.request, previous, rush_job, budget_seconds=budget, seed=seed
                 ),
                 budget,
             )
@@ -368,12 +528,22 @@ class PlanningService:
             origin = {
                 "method": "insert_rush_order",
                 "previous_plan_id": plan_id,
+                "inherit_source_request": True,
                 "rush_order": inputs["rush"],
                 "seed": seed,
                 "budget_seconds": budget,
                 **provenance,
             }
-            summary, rows = rush_records(problem, new_plan_id, result, rush_job, origin)
+            summary, rows = rush_records(
+                problem,
+                new_plan_id,
+                result,
+                rush_job,
+                origin,
+                source=source,
+                rush=rush,
+                snapshot=snapshot,
+            )
             return f"plans/{new_plan_id}", rows, summary
 
         return self._claimed(

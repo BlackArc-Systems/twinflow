@@ -29,14 +29,14 @@ twinflow serve --host 127.0.0.1 --port 8000 --models-root examples
 | Situation | What it means |
 |---|---|
 | Open local mode | No token file, and the server listens on `127.0.0.1`. Every caller is `local` and has every scope. |
-| Token mode | `TWINFLOW_TOKENS_FILE` is set. Every route except `/health` and `/ready` needs `Authorization: Bearer <token>`. A missing or bad token gets 401. |
+| Token mode | `TWINFLOW_TOKENS_FILE` is set. API and reference routes need `Authorization: Bearer <token>`. The probes and optional built workspace shell and assets are public. A missing or bad token gets 401. |
 | Any other address | `twinflow serve --host` off loopback needs a token file and a signing key. It will not start without them. |
 
 Make tokens with `twinflow admin token new` ([CLI](cli.md#twinflow-admin-command)). A token has
 `read`, `plan`, `admin` or a mix.
 
-- Only the planning routes check the scope. They are marked in the tables below.
-- Every other route needs a valid token and no particular scope.
+- Planning and action-review routes check token scopes. Their tables list the required scopes.
+- Other protected routes accept any valid caller token.
 - A token in the query string (`?token=` or `?access_token=`) is refused with 400.
 - The `/api/run`, `/api/sweep` and `/api/optimize` routes work only when the server listens on
   loopback. Otherwise they answer 403. Use the workspace routes instead.
@@ -46,12 +46,19 @@ The scopes for planning routes:
 | Scope | Which routes |
 |---|---|
 | `read` | The `GET` planning routes, `POST /erp/validate`, `/plans/compare`, `/plans/{plan_id}/explain` |
-| `plan` | `POST /erp/problems`, `/plans/portfolio`, `/plans/{plan_id}/resolve`, `/rush`, `/simulate`, `/portfolios/{portfolio_id}/simulate` |
+| `plan` | `POST /erp/problems`, `/plans/portfolio`, `/plans/{plan_id}/resolve`, `/rush`, `/simulate`, `/portfolios/{portfolio_id}/simulate`, `/portfolios/{portfolio_id}/replay` |
 | `admin` | `PUT /planning-profile` and `PUT /k-table` |
 
-Every request and answer carries `X-Correlation-ID`. A refusal is `{code, detail, correlation_id}`.
+Beneath the host and CORS checks, responses carry `X-Correlation-ID`. A client can supply that
+header, or the service generates an ID. Request-boundary refusals return
+`{code, detail, correlation_id}`. Route validation and permission failures return `detail`.
 Bodies over 5 MiB are refused with 413. The schedule route allows 64 MiB, ERP routes 16 MiB, and
 project uploads 50 MiB.
+
+Token-authenticated responses use `Cache-Control: no-store`. When a browser origin is allowed,
+it can read `Content-Disposition`, `X-Correlation-ID`, and `X-Next-Cursor` across origins.
+The built workspace HTML revalidates on navigation. Its Vite-fingerprinted assets can be cached
+for one year. See the [release and rollback procedure](enterprise/rm-09/USER-GUIDE.md#release-candidate-and-rollback).
 
 ## Endpoints
 
@@ -62,13 +69,14 @@ These two need no token and are not in the OpenAPI list.
 | Method | Path | Returns |
 |---|---|---|
 | GET | `/health` | `{status:"ok"}` |
-| GET | `/ready` | `{status:"ready"}` once the workspace database answers |
+| GET | `/ready` | `{status:"ready"}` when the workspace database answers, or HTTP 503 with `{status:"not_ready"}` when it cannot be read |
 
 ### Discovery
 
 | Method | Path | Returns |
 |---|---|---|
 | GET | `/api/health` | `{status:"ok", mcp:"available"|"unavailable"}` |
+| GET | `/api/workspace/runtime` | Version, workspace mode, persisted job counts by status, active-job limit, and MCP availability. Requires a named caller in token mode. |
 | GET | `/api/modules` | `{objectives, costs, optimizers, models}`, the registered plugin names |
 | GET | `/api/adapters` | `{plan_sources, result_sinks, actual_sources, demand_generators, forecasters, dispatch_policies}` |
 | GET | `/api/models` | `[{name, has_plan}]`, the example floors |
@@ -139,7 +147,7 @@ A scenario is a capsule you stored.
 
 | Method | Path | Body or query | Returns |
 |---|---|---|---|
-| GET | `/api/workspace/jobs` | query: `project`, `scenario`, `domain`, `request`, `status`, `since`, `cursor` or `before`, `as_of`, `whatif`, `limit` (1 to 500, 100) | Run history, newest first. The `X-Next-Cursor` header names the next page. |
+| GET | `/api/workspace/jobs` | query: `project`, `scenario`, `domain`, `request`, `status`, `since`, `cursor` or `before`, `as_of`, `whatif`, `limit` (1 to 500, 100), `summary` | Run history, newest first. Set `summary=true` for metadata, progress, and result summaries without full result bodies. The `X-Next-Cursor` header names the next page. |
 | GET | `/api/workspace/jobs/facets` | query: `project` | The values each history filter can take |
 | GET | `/api/workspace/jobs/{job_id}` | none | One job, with its detail |
 | POST | `/api/workspace/jobs/{job_id}/cancel` | none | The job |
@@ -175,18 +183,42 @@ A comparison that is not like for like answers 409 and says why.
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| POST | `/api/workspace/data/events` | `{records:[1 to 1000 events]}` | `{inserted, duplicates}` (201) |
-| POST | `/api/workspace/data/snapshots` | `{known_at, freshness_rules?}` | A snapshot (201) |
-| GET | `/api/workspace/data/snapshots` | none | Every snapshot |
+| POST | `/api/workspace/data/events` | `{records:[1 to 1000 events]}` | `{inserted, duplicates}` (201). An event may include `site_id`; duplicate identity is site-scoped. Scope `plan`. |
+| POST | `/api/workspace/data/source-batches` | `{site_id, source, batch_id, mapping_revision, expected_cursor?, next_cursor, records}` | Batch fingerprint and ingest counts (201), or 409 on cursor or content conflict. Scope `plan`. |
+| GET | `/api/workspace/data/source-batches` | Query `site_id`, `source`, and `batch_id` | Exact committed receipt, or 404. Scope `read`. |
+| GET | `/api/workspace/data/source-cursor` | Query `site_id` and `source` | The committed cursor, or null for a new source. Scope `read`. |
+| POST | `/api/workspace/data/calibrations` | `{policy, evaluation_cutoff, assessed_at, forecasts, actuals}` | Retained calibration evidence and exact ID (201). Scope `plan`. |
+| GET | `/api/workspace/data/calibrations/{calibration_id}` | — | Retained holdout inputs, policy, and assessment, or 404. Scope `read`. |
+| POST | `/api/workspace/data/snapshots` | `{known_at, site_id?, decision_profile_id?, historical?, freshness_rules?, authority_revision?, field_authority?}` | A snapshot (201). `site_id` scopes event selection. Scope `plan`. |
+| GET | `/api/workspace/data/snapshots` | none | Retained snapshots. Scope `read`. |
+| GET | `/api/workspace/data/snapshots/{snapshot_id}` | none | The exact retained snapshot and its provenance, or 404. Scope `read`. |
+| POST | `/api/workspace/data/demand-forecasts` | A daily demand forecast request with a revision, model, site/item series and optional overrides | A retained demand forecast, paired holdout errors when requested, and totals by unit (201). Scope `plan`. |
+| GET | `/api/workspace/data/demand-forecasts/{forecast_id}` | none | The exact retained demand inputs, evidence and overrides, or 404. Scope `read`. |
 | GET | `/api/workspace/erp/schema` | none | `{schema_version, json_schema}` for the canonical ERP snapshot. Scope `read`. |
 | POST | `/api/workspace/erp/validate` | `{snapshot, profile_digest?}` | The problems in an ERP snapshot. Scope `read`. |
 | POST | `/api/workspace/erp/problems` | `{snapshot, profile_digest?}` | A scheduling problem built from the snapshot. Scope `plan`. |
+
+If `site_id` is omitted, a snapshot selects only legacy unscoped events; it does not merge
+events from every site. `field_authority` maps entity type to field name to owning source
+and requires both `site_id` and `authority_revision`. When multiple sources claim an
+unowned field, that field is withheld and the snapshot is not ready. The [RM-05
+guide](enterprise/rm-05/USER-GUIDE.md#site-scoped-snapshots-and-field-authority) explains
+the ownership map and the CLI equivalent.
+
+### Saved Operations views
+
+| Method | Path | Input | Returns |
+|---|---|---|---|
+| GET | `/api/workspace/operation-views` | Query `project?` and `before?` | The current caller’s saved views and next cursor. Scope `read`. |
+| POST | `/api/workspace/operation-views` | A view name and queue filters | The saved view (201), or 409 for a duplicate name in the caller and project scope. Scope `plan`. |
+| DELETE | `/api/workspace/operation-views/{view_id}` | none | Removes the caller’s saved view (204), or returns 404. Scope `plan`. |
 
 ### Scheduling
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | POST | `/api/workspace/schedules` | `{request, backend?, time_limit?}` | A schedule (201). `request` is a `SolveRequest` v2. `time_limit` is seconds, at most 30. |
+| POST | `/api/workspace/schedules/preflight` | `{request, backend?, time_limit?}` | Required solver features and structural or capability issues. `requirements_met` is a pre-dispatch check. Solve and verify the result to establish feasibility. Scope `plan`. |
 | GET | `/api/workspace/schedules` | none | Every schedule |
 | POST | `/api/workspace/schedule-uploads/preview` | `{scenario_id, filename, content_base64}` | What the upload would become |
 | POST | `/api/workspace/schedule-uploads/commit` | the preview body plus `original_file_digest` | A schedule snapshot (201) |
@@ -213,6 +245,8 @@ call is audited. The body is the tool's input, and the answer is its output. Sen
 | POST | `/api/workspace/plans/{plan_id}/simulate` | `{plan_id, request_key, reps?, seed?, time_budget_seconds?, profile_digest?, baseline?}` | `plan` |
 | POST | `/api/workspace/portfolios/{portfolio_id}/simulate` | `{portfolio_id, request_key, reps?, seed?, time_budget_seconds?, profile_digest?, baseline?}` | `plan` |
 | GET | `/api/workspace/portfolios/{portfolio_id}/menu` | none | `read` |
+| GET | `/api/workspace/portfolios/{portfolio_id}/evidence` | none | `read` |
+| POST | `/api/workspace/portfolios/{portfolio_id}/replay` | `{portfolio_id, request_key}` | `plan` |
 | GET | `/api/workspace/planning-profile` | none | `read` |
 | PUT | `/api/workspace/planning-profile` | `{profile_toml?, profile?}` | `admin` |
 | GET | `/api/workspace/k-table` | none | `read` |
@@ -220,6 +254,25 @@ call is audited. The body is the tool's input, and the answer is its output. Sen
 
 The capabilities endpoint returns the registered solvers, portfolio availability, configured solve
 and simulation limits, tool timeouts, and signing metadata from `describe_capabilities`.
+
+For a newly solved canonical ERP portfolio, `get_portfolio_evidence` verifies its saved snapshot,
+problem and candidate contents before returning their digests, source metadata and solver inputs.
+`replay_erp_portfolio` rebuilds the problem from the committed ERP snapshot and reruns the original
+solve. It records a new portfolio with `replay_of` in its evidence when the outcome digests match.
+Portfolios without recorded lineage, incompatible solver settings, and divergent replay results
+return 409. See the [ERP replay procedure](enterprise/ERP-INTEGRATION.md#replay-a-committed-erp-portfolio).
+
+Rush insertion requires a verified ERP source plan and preserves its holds and scheduling constraints.
+New results include `previous_plan_id`, `date_estimate`, `displaced_commitments`, and typed `issues`.
+The date estimate compares the requested date with planned route completion, including any modeled
+outside lead after shop work. Completion dates and the date comparison are null when the rush plan
+is unverified. `displaced_commitments` lists existing jobs whose lateness increased against their
+shop due dates. See the [rush estimate procedure](enterprise/ERP-INTEGRATION.md#estimate-a-rush-order).
+
+Supply `rush.bom_id` and `rush.material_site_id` for `material_evidence` from the committed ERP
+extract. It reports currently covered, short, or unavailable quantities for direct BOM components,
+after subtracting outstanding production requirements. It has its own status alongside the
+capacity result. See the [scoped material check](enterprise/ERP-INTEGRATION.md#check-reported-materials).
 
 When the id is in the path and in the body, both must match. If not, the answer is 400
 `id_mismatch`.
@@ -246,10 +299,13 @@ An action is a proposal. Nothing is sent to a production system. The last step i
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| GET | `/api/workspace/proposals` | none | Every proposal |
-| POST | `/api/workspace/proposals` | `{job_id, action}` | A proposal (201) |
-| POST | `/api/workspace/proposals/{proposal_id}/approve` | `{reviewed_digest, reviewer}` | An approval (201) |
-| POST | `/api/workspace/proposals/{proposal_id}/dry-run` | `{approval_id, request_key, current_revision}` | The dry-run record. A stale `current_revision` answers 409. |
+| GET | `/api/workspace/proposals` | none | Every proposal. Scope `read`. |
+| POST | `/api/workspace/proposals` | `{job_id, action}` | A proposal (201). Scope `plan`. |
+| POST | `/api/workspace/proposals/{proposal_id}/approve` | `{reviewed_digest, reviewer?}` | An approval with `approved_by` and expiry (201). Scope `admin`. |
+| POST | `/api/workspace/proposals/{proposal_id}/dry-run` | `{approval_id, request_key, current_revision}` | The dry-run record. Scope `admin`. A stale revision yields `entry.status = "conflict"` and no receipt. |
+
+In token mode the registry caller ID is the approver. In open local mode, provide the
+`reviewer` name. Audit records identify the caller, proposal and correlation ID.
 
 ## Process projects and runs
 
@@ -350,9 +406,8 @@ With a token file, add `-H "Authorization: Bearer $TOKEN"` to each call.
 
 ## Notes
 
-- The job store for `/api/run`, `/api/sweep` and `/api/optimize` is in-memory and
-  single-process, a local alpha driver for one operator's twin. Restarting the API forgets
-  finished jobs; the `runs/` artifacts on disk are the durable record. Workspace jobs and process
-  runs are stored in the workspace folder.
+- Example jobs from `/api/run`, `/api/sweep` and `/api/optimize` share the local workspace
+  queue. Completed records survive restart. The example job endpoints retain their own response
+  format and visibility.
 - Interactive API docs are available at `/docs` (FastAPI's built-in Swagger UI) while
   the server runs. They need a token too, in token mode.

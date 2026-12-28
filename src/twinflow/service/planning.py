@@ -200,6 +200,18 @@ def _add_plan_routes(router: APIRouter, routes: PlanningRoutes) -> None:
     async def get_pareto_menu(request: Request, portfolio_id: str) -> Response:
         return await routes.call("get_pareto_menu", request, {}, portfolio_id=portfolio_id)
 
+    @_route(router, "GET", "/portfolios/{portfolio_id:path}/evidence", "get_portfolio_evidence")
+    async def get_portfolio_evidence(request: Request, portfolio_id: str) -> Response:
+        return await routes.call("get_portfolio_evidence", request, {}, portfolio_id=portfolio_id)
+
+    @_route(router, "POST", "/portfolios/{portfolio_id:path}/replay", "replay_erp_portfolio")
+    async def replay_erp_portfolio(
+        request: Request, portfolio_id: str, body: m.ReplayErpPortfolioInput
+    ) -> Response:
+        return await routes.call(
+            "replay_erp_portfolio", request, _dump(body), portfolio_id=portfolio_id
+        )
+
 
 def _add_artifact_routes(router: APIRouter, routes: PlanningRoutes) -> None:
     @_route(router, "GET", "/planning-profile", "get_planning_profile")

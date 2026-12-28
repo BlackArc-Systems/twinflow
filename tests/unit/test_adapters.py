@@ -163,7 +163,12 @@ def test_forecaster_before_fit_raises() -> None:
 
 
 def test_forecasters_registered() -> None:
-    assert set(FORECASTERS.names()) == {"naive", "moving_average"}
+    assert set(FORECASTERS.names()) == {
+        "naive",
+        "moving_average",
+        "seasonal_naive",
+        "intermittent",
+    }
 
 
 # -------------------------------------------------------------------- reconcile

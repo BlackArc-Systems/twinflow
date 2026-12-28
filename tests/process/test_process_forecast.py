@@ -15,6 +15,7 @@ from process_records_fixture import facts, run
 
 from twinflow.process.analysis import forecast, work_date
 from twinflow.process.results import build_results, results_problems
+from twinflow.process.run_metrics import forecast_metrics
 from twinflow.process.settings import config_digest
 
 DUE = {"j1": 18.0, "j2": 60.0}
@@ -53,11 +54,16 @@ def test_unfinished_open_job_has_no_p90_and_blocks_queue_clear() -> None:
         replace(j, finished_h=None, lead_days=None) if (j.replication, j.job_id) == (2, "j2") else j
         for j in r.jobs
     )
-    fc = forecast(replace(r, jobs=jobs))
+    unfinished = replace(r, jobs=jobs)
+    fc = forecast(unfinished)
     assert fc is not None
     j2 = next(j for j in fc.open_jobs if j.job_id == "j2")
     assert j2.finish_p50_h == 64 and j2.finish_p90_h is None
+    assert j2.days_late == (None, None)
     assert fc.clear_p90_h is None
+    document = build_results([unfinished], made_at="2026-12-04")
+    assert results_problems(document) == []
+    json.dumps(document, allow_nan=False)
 
 
 def test_no_state_means_no_forecast() -> None:
@@ -103,6 +109,26 @@ def test_no_state_writes_a_null_forecast() -> None:
     doc = build_results([run()], made_at="2026-12-01")
     assert doc["forecast"] is None and doc["about"]["state_as_of"] is None
     assert results_problems(doc) == []
+
+
+def test_due_date_categories_follow_the_saved_threshold_and_ignore_late_list_cap() -> None:
+    original = state_run()
+    stricter = replace(original, settings=replace(original.settings, late_chance=0.9))
+    report = build_results([stricter], made_at="2026-12-04")
+    (scenario,) = report["forecast"]["scenarios"]
+    assert {job["job"]: job["status"] for job in scenario["jobs"]} == {
+        "j1": "at_risk",
+        "j2": "late",
+    }
+    assert forecast_metrics(report)[0]["likely_late"] == 1
+    assert forecast_metrics(report)[0]["at_risk"] == 1
+
+    capped = replace(original, settings=replace(original.settings, late_list_max=1))
+    report = build_results([capped], made_at="2026-12-04")
+    (scenario,) = report["forecast"]["scenarios"]
+    assert scenario["late"] == ["j2"]
+    assert forecast_metrics(report)[0]["likely_late"] == 2
+    assert scenario["headline"].startswith("2 of 2")
 
 
 def test_state_and_whatif_never_change_the_config() -> None:

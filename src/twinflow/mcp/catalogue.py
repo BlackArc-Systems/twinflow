@@ -21,6 +21,7 @@ from twinflow.application.planning import (
     CompareResult,
     MenuRecord,
     PlanPage,
+    PortfolioEvidence,
     PortfolioRecord,
     PortfolioSimulation,
     RushRecord,
@@ -186,6 +187,11 @@ CATALOGUE: tuple[ToolSpec, ...] = (
     _read("erp_schema", (m.NoInput, m.ErpSchemaOutput), h.erp_schema),
     _read("scenario_schema", (m.NoInput, m.ScenarioSchemaOutput), h.scenario_schema),
     _read("decision_tool_contracts", (m.NoInput, m.ContractsOutput), h.decision_tool_contracts),
+    _read(
+        "get_operational_snapshot",
+        (m.OperationalSnapshotIdInput, m.OperationalSnapshotOutput),
+        h.get_operational_snapshot,
+    ),
     _read("list_examples", (m.NoInput, m.ExamplesOutput), h.list_examples),
     _read("list_scenarios", (m.NoInput, m.ScenariosOutput), h.list_scenarios),
     _read("export_scenario", (m.ScenarioIdInput, m.ExportScenarioOutput), h.export_scenario),
@@ -211,6 +217,9 @@ CATALOGUE: tuple[ToolSpec, ...] = (
         h.preview_schedule_upload,
     ),
     _read("get_pareto_menu", (m.PortfolioIdInput, MenuRecord), h.get_pareto_menu),
+    _read(
+        "get_portfolio_evidence", (m.PortfolioIdInput, PortfolioEvidence), h.get_portfolio_evidence
+    ),
     _read("explain_plan", (m.ExplainInput, m.ExplainOutput), h.explain_plan),
     _read("compare_plans", (m.ComparePlansInput, CompareResult), h.compare_plans),
     _read("compare", (m.CompareInput, m.CompareOutput), h.compare),
@@ -224,6 +233,9 @@ CATALOGUE: tuple[ToolSpec, ...] = (
         timeout=ERP_TIMEOUT_SECONDS,
     ),
     _solve("solve_portfolio", (m.SolvePortfolioInput, PortfolioRecord), h.solve_portfolio),
+    _solve(
+        "replay_erp_portfolio", (m.ReplayErpPortfolioInput, PortfolioRecord), h.replay_erp_portfolio
+    ),
     _solve(
         "resolve_with_overrides",
         (m.ResolveInput, PortfolioRecord),

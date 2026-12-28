@@ -2,12 +2,9 @@
 // view that mounts the shared view component with shell="workspace".
 // A new view plugs in with one line in DECISION_VIEWS.
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import { PageActionsContext } from "../decision/Page";
 import { EmptyState, Section, StatusPill } from "../decision/primitives";
-import { ImproveView } from "../decision/improve/ImproveView";
-import { ProjectView } from "../decision/project/ProjectView";
-import { StatesView } from "../decision/states/StatesView";
 import type {
   ImproveViewModel,
   ProjectViewModel,
@@ -17,10 +14,43 @@ import type {
   SweepViewModel,
 } from "../decision/types";
 import { ShellContext } from "../decision/viewState";
-import { RaceView } from "../decision/views/RaceView";
-import { RunView } from "../decision/views/RunView";
-import { SweepView } from "../decision/views/SweepView";
 import { decisionApi, download, type DecisionRow } from "./api";
+
+const ImproveView = lazy(() =>
+  import("../decision/improve/ImproveView").then((module) => ({
+    default: module.ImproveView,
+  })),
+);
+
+const ProjectView = lazy(() =>
+  import("../decision/project/ProjectView").then((module) => ({
+    default: module.ProjectView,
+  })),
+);
+
+const StatesView = lazy(() =>
+  import("../decision/states/StatesView").then((module) => ({
+    default: module.StatesView,
+  })),
+);
+
+const RaceView = lazy(() =>
+  import("../decision/views/RaceView").then((module) => ({
+    default: module.RaceView,
+  })),
+);
+
+const RunView = lazy(() =>
+  import("../decision/views/RunView").then((module) => ({
+    default: module.RunView,
+  })),
+);
+
+const SweepView = lazy(() =>
+  import("../decision/views/SweepView").then((module) => ({
+    default: module.SweepView,
+  })),
+);
 
 export type DecisionKind = {
   /** the page id of one view: ?page=race&id=<id> */
@@ -99,17 +129,6 @@ export const DECISION_VIEWS: DecisionKind[] = [
     make: "twinflow extensions check <project>",
   },
 ];
-
-export function findDecision(page: string): {
-  spec: DecisionKind;
-  isList: boolean;
-} | null {
-  for (const spec of DECISION_VIEWS) {
-    if (spec.plural === page) return { spec, isList: true };
-    if (spec.kind === page) return { spec, isList: false };
-  }
-  return null;
-}
 
 export const LEVEL: Record<
   string,
@@ -297,7 +316,9 @@ export function DecisionViewPage(props: {
             />
           </div>
         ) : (
-          spec.render(model.data)
+          <Suspense fallback={<p role="status">Loading decision view…</p>}>
+            {spec.render(model.data)}
+          </Suspense>
         )}
       </PageActionsContext.Provider>
     </ShellContext.Provider>

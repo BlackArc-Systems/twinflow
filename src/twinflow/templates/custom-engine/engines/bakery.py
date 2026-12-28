@@ -28,9 +28,11 @@ class Engine:
 
     def start(self, seed, from_state=None):
         # The same seed must give the same dice. That keeps races fair.
-        self.rng = numpy.random.default_rng(seed)
-        stock = {p: 6.0 for p in self.products}
-        self.state = Snapshot(t=0.0, period=0, stock=stock, setup={"oven": self.products[0]})
+        self.seed = seed
+        self.state = from_state
+        if self.state is None:
+            stock = {p: 6.0 for p in self.products}
+            self.state = Snapshot(t=0.0, period=0, stock=stock, setup={"oven": self.products[0]})
         return self.state
 
     def actions(self, state):
@@ -44,7 +46,8 @@ class Engine:
         if action != "idle":
             stock[action] += 8
             baked = 8.0
-        demand = {p: int(self.rng.poisson(3.0)) for p in self.products}
+        rng = numpy.random.default_rng(numpy.random.SeedSequence([self.seed, before.period]))
+        demand = {p: int(rng.poisson(3.0)) for p in self.products}
         sold = {p: min(stock[p], demand[p]) for p in self.products}
         for p in self.products:
             stock[p] -= sold[p]

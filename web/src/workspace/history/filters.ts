@@ -2,29 +2,23 @@
 // workspace-process 4.3). Pure functions.
 import type { RunRow } from "../api";
 import { day } from "../projects/words";
-import type { HistoryFilters } from "../routes";
+import { historyFilterNames, type HistoryFilters } from "../routes";
 
-export const FILTERS = [
-  "project",
-  "request",
-  "as_of",
-  "whatif",
-  "status",
-] as const;
 export const MAX_COMPARE = 6;
 
 export function filtersFromParams(
   params: Record<string, string | undefined>,
 ): HistoryFilters {
   const found: HistoryFilters = {};
-  for (const name of FILTERS) if (params[name]) found[name] = params[name];
+  for (const name of historyFilterNames)
+    if (params[name]) found[name] = params[name];
   return found;
 }
 
 /** "" (Any) removes the filter. */
 export function setFilter(
   filters: HistoryFilters,
-  name: (typeof FILTERS)[number],
+  name: keyof HistoryFilters,
   value: string,
 ): HistoryFilters {
   const { [name]: _old, ...rest } = filters;

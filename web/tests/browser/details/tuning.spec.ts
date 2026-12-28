@@ -1,6 +1,7 @@
+import { screenshotPath } from "../screenshots";
 import { expect, test } from "@playwright/test";
 import type { ViteDevServer } from "vite";
-import { loadModel, openFixture, SCREENS, startFixtures } from "./harness";
+import { loadModel, openFixture, startFixtures } from "./harness";
 
 let server: ViteDevServer;
 let url: string;
@@ -134,7 +135,7 @@ for (const theme of ["light", "dark"]) {
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
       await page.screenshot({
-        path: `${SCREENS}tuning-${theme}-${width}.png`,
+        path: screenshotPath(`tuning-${theme}-${width}.png`),
         fullPage: true,
       });
     });
@@ -170,7 +171,7 @@ test("screenshot two-setting small multiples", async ({ page }) => {
     loadModel(),
   );
   await page.waitForTimeout(150);
-  await page.screenshot({ path: `${SCREENS}tuning-multiples-1280.png` });
+  await page.screenshot({ path: screenshotPath(`tuning-multiples-1280.png`) });
 });
 
 test("a tooltip opens on keyboard focus", async ({ page }) => {

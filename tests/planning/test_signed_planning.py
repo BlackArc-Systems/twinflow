@@ -459,6 +459,37 @@ def test_describe_capabilities_without_a_signer_publishes_no_key(tmp_path: Path)
     assert capabilities["signing_key_id"] is None
 
 
+def test_erp_replay_retains_exact_signed_artifact_versions(world: World) -> None:
+    from twinflow.scheduling.learning.ktable import seed_table
+
+    async def body(session: McpSession) -> None:
+        profile = tiny_profile().model_dump(mode="json")
+        table = seed_table().model_dump(mode="json")
+        original_profile = await session.call("put_planning_profile", {"profile": profile})
+        original_table = await session.call("put_k_table", {"table": table})
+        built = await session.call("build_problem_from_erp", {"snapshot": _shop()})
+        original = await session.call(
+            "solve_portfolio", {"problem_id": built["problem_id"], "request_key": "signed-original"}
+        )
+        repeated_profile = await session.call("put_planning_profile", {"profile": profile})
+        repeated_table = await session.call("put_k_table", {"table": table})
+        assert repeated_profile["sequence"] > original_profile["sequence"]
+        assert repeated_table["sequence"] > original_table["sequence"]
+        replayed = await session.call(
+            "replay_erp_portfolio",
+            {"portfolio_id": original["portfolio_id"], "request_key": "signed-replay"},
+        )
+        evidence = await session.call(
+            "get_portfolio_evidence", {"portfolio_id": replayed["portfolio_id"]}
+        )
+        assert evidence["profile_digest"] == original_profile["digest"]
+        assert evidence["profile_sequence"] == original_profile["sequence"]
+        assert evidence["k_table_digest"] == original_table["digest"]
+        assert evidence["k_table_sequence"] == original_table["sequence"]
+
+    _session(world, body)
+
+
 def test_describe_capabilities_budgets_follow_the_configured_solve_cap(world: World) -> None:
     async def body(session: McpSession) -> dict[str, Any]:
         return await session.call("describe_capabilities", {})
@@ -468,7 +499,12 @@ def test_describe_capabilities_budgets_follow_the_configured_solve_cap(world: Wo
     # but follow max_simulate_seconds (TF-004 D-105), so they are selected out by cap.
     solve_tools = {spec.name for spec in CATALOGUE if spec.timeout_cap == "solve"}
 
-    assert solve_tools == {"solve_portfolio", "resolve_with_overrides", "insert_rush_order"}
+    assert solve_tools == {
+        "solve_portfolio",
+        "resolve_with_overrides",
+        "insert_rush_order",
+        "replay_erp_portfolio",
+    }
     assert capabilities["max_solve_seconds"] == MAX_SOLVE_SECONDS
     assert {name: capabilities["tool_timeouts"][name] for name in solve_tools} == dict.fromkeys(
         solve_tools, MAX_SOLVE_SECONDS + GRACE_SECONDS

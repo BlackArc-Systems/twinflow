@@ -10,9 +10,6 @@ import { fileURLToPath } from "node:url";
 import { createServer, type ViteDevServer } from "vite";
 
 export const WEB = fileURLToPath(new URL("../../", import.meta.url));
-export const SCREENS = fileURLToPath(
-  new URL("./__screens__/", import.meta.url),
-);
 const FULL_PATH = fileURLToPath(
   new URL("../../../docs/design/race-view-model.full.json", import.meta.url),
 );

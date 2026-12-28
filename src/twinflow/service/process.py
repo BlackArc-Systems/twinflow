@@ -59,6 +59,7 @@ class RunRequest(StrictModel):
     whatifs: list[str | None] = Field(default_factory=_no_change, min_length=1, max_length=12)
     stack: bool = False
     config_version: str | None = Field(default=None, max_length=20)
+    source_run_id: str | None = Field(default=None, max_length=200)
     settings: RunSettings = Field(default_factory=RunSettings)
     request_key: str = Field(min_length=1, max_length=160)
 
@@ -161,8 +162,16 @@ def _run_routes(router: APIRouter, process: ProcessWorkspace) -> None:
         return _call("Project not found", lambda: process.runs.submit(project_id, body))
 
     @router.get("/jobs/facets")
-    def facets(project: str | None = Query(default=None, max_length=200)) -> dict[str, Any]:
-        return process.runs.facets(project)
+    def facets(
+        project: str | None = Query(default=None, max_length=200),
+        client: str | None = Query(default=None, min_length=1, max_length=200),
+        role: str | None = Query(default=None, pattern=r"^role:.+$", max_length=200),
+    ) -> dict[str, Any]:
+        return process.runs.facets(
+            project,
+            client_projects=process.portfolio.history_projects(client) if client else None,
+            role=role,
+        )
 
 
 def _setup_routes(router: APIRouter, process: ProcessWorkspace) -> None:

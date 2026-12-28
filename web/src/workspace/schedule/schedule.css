@@ -1,0 +1,102 @@
+.ws-plan-tools {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.ws-plan-tools > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.ws-plan-tools .ws-field {
+  margin: 0;
+}
+.ws-plan-tools input[type="checkbox"],
+.ws-plan-scroll input[type="checkbox"] {
+  width: auto;
+}
+.ws-plan-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(290px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.ws-plan-grid > * {
+  min-width: 0;
+}
+.ws-plan-scroll {
+  overflow: auto;
+  max-width: 100%;
+  max-height: 460px;
+  margin-block: 14px;
+}
+.ws-plan-scroll table {
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.ws-plan-scroll th,
+.ws-plan-scroll td {
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--ba-rule);
+  text-align: left;
+}
+.ws-plan-scroll thead th {
+  position: sticky;
+  top: 0;
+  background: var(--ba-surface-2);
+}
+.ws-plan-scroll tr[data-current="true"] {
+  background: var(--ba-tint);
+}
+.ws-plan-scroll .ws-schedule-track {
+  min-width: 160px;
+}
+.ws-plan-inspector {
+  padding: 14px;
+  background: var(--ba-surface-2);
+  border: 1px solid var(--ba-rule);
+  border-radius: var(--ba-radius-control);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.ws-plan-inspector p,
+.ws-plan-inspector ul {
+  margin: 8px 0;
+}
+.ws-plan-inspector ul {
+  padding-left: 16px;
+}
+.ws-plan-times {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.ws-plan-times label {
+  min-width: 0;
+}
+.ws-plan-times input {
+  width: 100%;
+  min-width: 0;
+}
+.ws-plan-advanced {
+  margin: 16px 0;
+}
+.ws-plan-advanced summary {
+  cursor: pointer;
+  color: var(--ba-link);
+  font-size: 14px;
+}
+@media (max-width: 1120px) {
+  .ws-plan-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 540px) {
+  .ws-plan-times {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

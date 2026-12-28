@@ -1,14 +1,13 @@
 // B-27: the run viewer in the offline file (DESIGN.md section 4).
+import { screenshotPath } from "../screenshots";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fillTemplate, readJson } from "./fill";
 
 const web = fileURLToPath(new URL("../../../", import.meta.url));
 const RUN_GOLDEN = join(web, "../docs/design/run-view-model.example.json");
-const SCREENS = join(web, "tests/browser/__screens__");
 
 type Model = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -232,9 +231,8 @@ for (const width of [1280, 820]) {
         () => document.documentElement.scrollWidth - window.innerWidth,
       );
       expect(overflow).toBeLessThanOrEqual(0);
-      mkdirSync(SCREENS, { recursive: true });
       await page.screenshot({
-        path: join(SCREENS, `run-viewer-${width}-${theme}.png`),
+        path: screenshotPath(`run-viewer-${width}-${theme}.png`),
         fullPage: true,
       });
     });

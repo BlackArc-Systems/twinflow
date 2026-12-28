@@ -165,8 +165,10 @@ class PolicyResult:
     stock_by_day: tuple[float, ...] = ()  # mean units on hand, all products, after each day
     stock_start: float | None = None  # mean units on hand before the first day
     stock_end: float | None = None  # mean units on hand after the last day
-    out_share: Mapping[str, float] = field(default=_EMPTY)  # share of days under 1 day of stock
-    extra: Mapping[str, Any] = field(default=_EMPTY)
+    out_share: Mapping[str, float] = field(
+        default_factory=lambda: _EMPTY
+    )  # share of days under 1 day of stock
+    extra: Mapping[str, Any] = field(default_factory=lambda: _EMPTY)
 
     @property
     def stock_peak(self) -> float | None:
@@ -582,9 +584,9 @@ class RaceResult:
     results: tuple[PolicyResult, ...]
     skipped: tuple[Problem, ...] = ()
     problems: tuple[Problem, ...] = ()
-    kept: Mapping[str, MoveTable] = field(default=_EMPTY)
+    kept: Mapping[str, MoveTable] = field(default_factory=lambda: _EMPTY)
     trials: tuple[Trial, ...] = ()
-    chains: Mapping[str, MarkovChain] = field(default=_EMPTY)
+    chains: Mapping[str, MarkovChain] = field(default_factory=lambda: _EMPTY)
 
     @property
     def observation(self) -> str:

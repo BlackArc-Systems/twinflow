@@ -113,6 +113,8 @@ class RushOrder(BaseModel):
     due: AwareDatetime
     customer_id: Id | None = None
     routing_id: Id | None = None
+    bom_id: Id | None = None
+    material_site_id: Id | None = None
 
 
 def build_problem_from_erp(snapshot: ErpSnapshot, profile: PlanningProfile) -> BuildResult:
@@ -142,6 +144,8 @@ def build_rush_job(
         return (issue("no_routing", "$.routings", None),)
     shop = build_shop_index(snapshot, profile.erp)
     walk = walk_route(routing.operations)
+    if not walk.steps:
+        return (issue("no_in_plant_rush_operation", "$.routings", routing.lineage),)
     operations = []
     for step in walk.steps:
         options = processing_options(step.op, shop)

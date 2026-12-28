@@ -109,6 +109,8 @@ ROUTES: tuple[tuple[str, str, str], ...] = (
     ("post", "/plans/{plan_id}/rush", "insert_rush_order"),
     ("get", "/plans/{plan_id}", "get_plan"),
     ("get", "/portfolios/{portfolio_id}/menu", "get_pareto_menu"),
+    ("get", "/portfolios/{portfolio_id}/evidence", "get_portfolio_evidence"),
+    ("post", "/portfolios/{portfolio_id}/replay", "replay_erp_portfolio"),
     ("post", "/plans/{plan_id}/explain", "explain_plan"),
     ("post", "/plans/compare", "compare_plans"),
     ("post", "/plans/{plan_id}/simulate", "simulate_plan"),
@@ -379,6 +381,46 @@ def test_erp_planning_discovery_works_with_read_scope(rest: Rest) -> None:
     assert "build_problem_from_erp" in capabilities["tool_timeouts"]
 
 
+def test_erp_portfolio_evidence_and_replay_preserve_exact_inputs(rest: Rest) -> None:
+    portfolio_id = rest.ids["portfolio"]
+    reader = _sdk(rest, _Seen(), who="reader")
+    planner = _sdk(rest, _Seen())
+    original = _valid("get_portfolio_evidence", reader.get_portfolio_evidence(portfolio_id))
+    assert original["portfolio_id"] == portfolio_id
+    assert original["profile_digest"] == rest.ids["profile_digest"]
+    assert original["source"] == _shop()["source"]
+    assert original["snapshot_schema"] == _shop()["schema_version"]
+    assert all(len(candidate["digest"]) == 64 for candidate in original["candidates"])
+    with pytest.raises(TwinflowError) as denied:
+        reader.replay_erp_portfolio(portfolio_id, request_key="rest-no-plan")
+    assert denied.value.status == 403
+    replay = planner.replay_erp_portfolio(portfolio_id, request_key="rest-exact-replay")
+    assert replay["portfolio_id"] != portfolio_id
+    assert planner.replay_erp_portfolio(portfolio_id, request_key="rest-exact-replay") == replay
+    reproduced = reader.get_portfolio_evidence(replay["portfolio_id"])
+    assert reproduced["outcome_digest"] == original["outcome_digest"]
+    assert reproduced["replay_of"] == portfolio_id
+    with pytest.raises(TwinflowError) as unknown:
+        reader.get_portfolio_evidence("unknown-portfolio")
+    assert unknown.value.status == 404
+
+
+def test_rush_route_exposes_material_evidence_without_blocking_capacity(rest: Rest) -> None:
+    rush = {**_rush(), "bom_id": "unmapped-BOM", "material_site_id": "MAIN"}
+    sdk = _sdk(rest, _Seen())
+    result = _valid(
+        "insert_rush_order",
+        sdk.insert_rush_order(
+            rest.ids["plans"][0], rush=rush, request_key="rush-unavailable-material-evidence"
+        ),
+    )
+    assert result["verified"] is True
+    material = result["material_evidence"]
+    assert material["status"] == "unavailable" and not material["components"]
+    assert material["bom_id"] == "unmapped-BOM" and material["site_id"] == "MAIN"
+    assert material["issues"][0]["code"] == "bom_selection_unavailable"
+
+
 def test_every_route_call_writes_exactly_one_audit_row_naming_its_tool(rest: Rest) -> None:
     plan_id, other_plan = rest.ids["plans"][:2]
     calls: list[tuple[str, str, dict[str, Any] | None, dict[str, Any] | None, str]] = [
@@ -409,6 +451,20 @@ def test_every_route_call_writes_exactly_one_audit_row_naming_its_tool(rest: Res
         ),
         ("get", f"/plans/{plan_id}", None, {"offset": 0, "limit": 5}, "get_plan"),
         ("get", f"/portfolios/{rest.ids['portfolio']}/menu", None, None, "get_pareto_menu"),
+        (
+            "get",
+            f"/portfolios/{rest.ids['portfolio']}/evidence",
+            None,
+            None,
+            "get_portfolio_evidence",
+        ),
+        (
+            "post",
+            f"/portfolios/{rest.ids['portfolio']}/replay",
+            {"portfolio_id": rest.ids["portfolio"], "request_key": "audit-replay"},
+            None,
+            "replay_erp_portfolio",
+        ),
         ("post", f"/plans/{plan_id}/explain", {"plan_id": plan_id}, None, "explain_plan"),
         ("post", "/plans/compare", {"plan_ids": [plan_id, other_plan]}, None, "compare_plans"),
         (

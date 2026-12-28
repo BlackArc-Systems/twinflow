@@ -1,7 +1,13 @@
 // W3: the Projects page against the mocked service (DESIGN.md workspace-process 4.1).
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { exampleProject, mockWorkspace, projectRows } from "./mockApi";
+import {
+  exampleProject,
+  mockWorkspace,
+  projectRows,
+  servedPortfolio,
+} from "./mockApi";
+import { mockSetup, SPRING, springProject } from "./mockSetup";
 
 const WEB = process.env.TWINFLOW_WEB ?? "http://127.0.0.1:5173";
 const SHOTS = "test-results/workspace-process";
@@ -69,11 +75,8 @@ test("the problems state matches the mock", async ({ page }) => {
   await expect(bar).toContainText("Fix 2 things, then import.");
   await expect(bar.getByRole("button", { name: "Import" })).toBeDisabled();
   await expect(
-    bar.getByRole("link", { name: "Download the folder" }),
-  ).toHaveAttribute(
-    "href",
-    "/api/workspace/projects/acme-blanket-orders/download",
-  );
+    bar.getByRole("button", { name: "Download the folder" }),
+  ).toBeEnabled();
 
   const axe = await new AxeBuilder({ page })
     .include("main")
@@ -86,13 +89,33 @@ test("the problems state matches the mock", async ({ page }) => {
 });
 
 test("links go to the setup, the client and a new run", async ({ page }) => {
-  await mockWorkspace(page);
+  const setup = mockSetup();
+  await mockWorkspace(page, {
+    projects: [exampleProject(), springProject()],
+    extra: async (route, method, path) => {
+      if (path === "/clients/acme/portfolio") {
+        await route.fulfill({ json: servedPortfolio() });
+        return true;
+      }
+      return setup.handle(
+        route,
+        method,
+        path.replace("acme-blanket-orders", SPRING),
+      );
+    },
+  });
   await page.goto(OPEN);
   await page.getByRole("button", { name: "Edit the setup" }).click();
   await expect(page).toHaveURL(/page=setup&project=acme-blanket-orders/);
+  await expect(
+    page.getByRole("heading", { name: "Change how the work runs." }),
+  ).toBeVisible();
   await page.goBack();
   await page.getByRole("link", { name: "See all of Acme together" }).click();
   await expect(page).toHaveURL(/page=client&id=acme/);
+  await expect(
+    page.getByRole("heading", { name: "Start with three changes." }),
+  ).toBeVisible();
   await page.goBack();
   await page.getByRole("link", { name: /Acme · Spring production/ }).click();
   await expect(page).toHaveURL(/page=projects&id=acme-spring-routing/);

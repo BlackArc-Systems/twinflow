@@ -1,0 +1,50 @@
+.ws-rush {
+  border-block: 1px solid var(--ba-rule);
+  margin: 18px 0;
+  padding-block: 12px;
+}
+.ws-rush summary {
+  min-height: 28px;
+  color: var(--ba-link);
+  cursor: pointer;
+  font-weight: 600;
+}
+.ws-rush .ws-field {
+  margin: 0;
+  font-size: 13px;
+}
+.ws-erp-evidence .ws-rush form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  align-items: start;
+}
+.ws-rush .ws-field:first-child,
+.ws-rush form p,
+.ws-rush form button {
+  grid-column: 1 / -1;
+}
+.ws-rush form button {
+  justify-self: start;
+}
+.ws-rush-result {
+  border-left: 3px solid var(--ba-accent);
+  padding-left: 14px;
+}
+.ws-rush fieldset {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--ba-rule);
+  border-radius: var(--ba-radius-control);
+  padding: 10px;
+}
+.ws-rush h3:focus-visible {
+  outline: 2px solid var(--ba-focus);
+  outline-offset: 4px;
+}
+.ws-rush [aria-disabled="true"] {
+  cursor: default;
+}

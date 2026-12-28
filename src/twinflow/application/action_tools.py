@@ -19,8 +19,15 @@ class ActionTools:
         self.outbox = TransactionalOutbox(workspace.repository.root / "actions.sqlite3")
         self.outbox.recover()
 
-    def propose(self, job_id: str, action: dict[str, JsonScalar]) -> dict[str, Any]:
-        job = self.workspace.repository.get("jobs", job_id)
+    def propose(
+        self,
+        job_id: str,
+        action: dict[str, JsonScalar],
+        *,
+        caller_id: str | None = None,
+        correlation_id: str | None = None,
+    ) -> dict[str, Any]:
+        job = self.workspace.job(job_id)
         if job["status"] != "completed":
             raise ValueError("A proposal requires completed experiment evidence")
         scenario = self.workspace.repository.get("scenarios", job["scenario_id"])
@@ -33,10 +40,21 @@ class ActionTools:
             "scenario_digest": scenario["digest"],
             "created_at": self.workspace.now(),
         }
+        if caller_id is not None:
+            record["created_by"] = caller_id
         self.workspace.repository.create("proposals", proposal.proposal_id, record)
+        self._audit("propose_dry_run", proposal.proposal_id, "created", caller_id, correlation_id)
         return record
 
-    def approve(self, proposal_id: str, reviewed_digest: str, reviewer: str) -> dict[str, Any]:
+    def approve(
+        self,
+        proposal_id: str,
+        reviewed_digest: str,
+        reviewer: str,
+        *,
+        caller_id: str | None = None,
+        correlation_id: str | None = None,
+    ) -> dict[str, Any]:
         record = self.workspace.repository.get("proposals", proposal_id)
         proposal = Proposal(**record["proposal"])
         if reviewed_digest != proposal.digest:
@@ -52,18 +70,24 @@ class ActionTools:
             datetime.now(UTC) + timedelta(minutes=15),
         )
         self.outbox.register_approval(approval)
-        self.workspace.repository.append_audit(
-            self.workspace.now(), "approve_dry_run", "proposals", proposal_id, "approved"
-        )
+        self._audit("approve_dry_run", proposal_id, "approved", caller_id, correlation_id)
         return {
             "approval_id": approval.approval_id,
+            "approved_by": approval.approved_by,
             "proposal_digest": proposal.digest,
             "expires_at": approval.expires_at.isoformat(),
             "mode": "dry_run",
         }
 
     def deliver(
-        self, proposal_id: str, approval_id: str, request_key: str, current_revision: str
+        self,
+        proposal_id: str,
+        approval_id: str,
+        request_key: str,
+        current_revision: str,
+        *,
+        caller_id: str | None = None,
+        correlation_id: str | None = None,
     ) -> dict[str, Any]:
         record = self.workspace.repository.get("proposals", proposal_id)
         proposal = Proposal(**record["proposal"])
@@ -74,11 +98,31 @@ class ActionTools:
             entry_id=entry.entry_id,
             now=datetime.now(UTC),
         )
+        final_entry = self.outbox.get(entry.entry_id)
+        self._audit("deliver_dry_run", proposal_id, final_entry.status, caller_id, correlation_id)
         return {
-            "entry": asdict(self.outbox.get(entry.entry_id)),
+            "entry": asdict(final_entry),
             "receipts": [asdict(receipt) for receipt in receipts],
             "mode": "dry_run",
             "interpretation": (
                 "No operational system was changed. Revision supplied for this dry run."
             ),
         }
+
+    def _audit(
+        self,
+        operation: str,
+        proposal_id: str,
+        outcome: str,
+        caller_id: str | None,
+        correlation_id: str | None,
+    ) -> None:
+        self.workspace.repository.append_audit(
+            self.workspace.now(),
+            operation,
+            "proposals",
+            proposal_id,
+            outcome,
+            correlation_id,
+            caller_id=caller_id,
+        )

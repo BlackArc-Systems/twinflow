@@ -99,8 +99,8 @@ class Extension:
     description: str = ""
     line: int | None = None
     decision: str = "make_next"
-    grid: Mapping[str, tuple[Any, ...]] = field(default=_EMPTY)
-    settings: Mapping[str, Any] = field(default=_EMPTY)
+    grid: Mapping[str, tuple[Any, ...]] = field(default_factory=lambda: _EMPTY)
+    settings: Mapping[str, Any] = field(default_factory=lambda: _EMPTY)
     overrides_builtin: bool = False
 
     @property

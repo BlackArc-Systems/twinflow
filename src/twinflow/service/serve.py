@@ -24,6 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--models-root", default="examples")
     parser.add_argument("--workspace-root", default=".twinflow-workspace")
+    parser.add_argument("--web-root", type=Path, help="serve a built React workspace (web/dist)")
     args = parser.parse_args(argv)
 
     settings = ServiceSettings.from_env(host=args.host)
@@ -36,7 +37,12 @@ def main(argv: list[str] | None = None) -> int:
     _configure_audit_log()
     _redact_access_log_queries()
     uvicorn.run(
-        create_app(args.models_root, workspace_root=args.workspace_root, settings=settings),
+        create_app(
+            args.models_root,
+            workspace_root=args.workspace_root,
+            settings=settings,
+            web_root=args.web_root,
+        ),
         host=args.host,
         port=args.port,
     )

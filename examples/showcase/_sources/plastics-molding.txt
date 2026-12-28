@@ -63,7 +63,7 @@ The file has one row per day and bin: 91 days times 12 bins. Here are the first 
 !head -13 data/sales-history.csv
 
 --- code
-!wc -l data/sales-history.csv
+!wc -l data/sales-history.csv | awk '{print $1, $2}'
 
 --- markdown
 | Column | Meaning |

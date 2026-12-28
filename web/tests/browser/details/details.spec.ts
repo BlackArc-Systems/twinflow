@@ -1,7 +1,8 @@
+import { screenshotPath } from "../screenshots";
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import type { ViteDevServer } from "vite";
-import { loadModel, openFixture, SCREENS, startFixtures } from "./harness";
+import { loadModel, openFixture, startFixtures } from "./harness";
 
 let server: ViteDevServer;
 let url: string;
@@ -143,7 +144,7 @@ for (const theme of ["light", "dark"]) {
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
       await page.screenshot({
-        path: `${SCREENS}details-${theme}-${width}.png`,
+        path: screenshotPath(`details-${theme}-${width}.png`),
         fullPage: true,
       });
     });
@@ -176,5 +177,5 @@ test("screenshot details with a broken rule", async ({ page }) => {
     },
   ];
   await openFixture(page, url, "c=problems", model);
-  await page.screenshot({ path: `${SCREENS}details-problems-1280.png` });
+  await page.screenshot({ path: screenshotPath(`details-problems-1280.png`) });
 });

@@ -1,4 +1,5 @@
 // The floor replay inside the offline race view (TF-006 B-18, B-19).
+import { screenshotPath } from "../screenshots";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { pathToFileURL } from "node:url";
@@ -8,7 +9,6 @@ const FULL = new URL(
   "../../../../docs/design/race-view-model.full.json",
   import.meta.url,
 ).pathname;
-const SCREENS = new URL("../__screens__/", import.meta.url).pathname;
 type Model = Record<string, unknown>;
 
 async function open(page: Page, model: Model, name: string, hash = "") {
@@ -67,7 +67,9 @@ test("the race view has the floor replay, and a shared link opens day 9", async 
     content: ".tf-top { position: static !important; }",
   });
   await section.scrollIntoViewIfNeeded();
-  await section.screenshot({ path: `${SCREENS}replay-race-1280-light.png` });
+  await section.screenshot({
+    path: screenshotPath(`replay-race-1280-light.png`),
+  });
 });
 
 for (const scheme of ["light", "dark"] as const) {
@@ -89,7 +91,7 @@ for (const scheme of ["light", "dark"] as const) {
     });
     await section.scrollIntoViewIfNeeded();
     await section.screenshot({
-      path: `${SCREENS}replay-race-820-${scheme}.png`,
+      path: screenshotPath(`replay-race-820-${scheme}.png`),
     });
   });
 }

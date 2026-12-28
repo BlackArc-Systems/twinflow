@@ -1,8 +1,7 @@
+import { screenshotPath } from "./screenshots";
 import { expect, test } from "@playwright/test";
 const WEB = process.env.TWINFLOW_WEB ?? "http://127.0.0.1:5173";
 const API = process.env.TWINFLOW_API_TARGET ?? "http://127.0.0.1:8000";
-const screenshots =
-  process.env.TWINFLOW_SCREENSHOT_DIR ?? "test-results/screenshots";
 
 test("operator imports, maps, runs and exports a scenario", async ({
   page,
@@ -22,7 +21,7 @@ test("operator imports, maps, runs and exports a scenario", async ({
   await page.getByRole("tab", { name: "Process map" }).click();
   await expect(page.getByText("The shape of your operation")).toBeVisible();
   await page.screenshot({
-    path: `${screenshots}/process.png`,
+    path: screenshotPath(`process.png`),
     fullPage: true,
   });
   await page.getByRole("tab", { name: "Overview" }).click();
@@ -50,7 +49,7 @@ test("operator imports, maps, runs and exports a scenario", async ({
     .getByRole("button", { name: "Scenario library", exact: true })
     .click();
   await page.screenshot({
-    path: `${screenshots}/library.png`,
+    path: screenshotPath(`library.png`),
     fullPage: true,
   });
   expect(errors).toEqual([]);
@@ -75,7 +74,7 @@ test("invalid import is actionable and mobile layout remains accessible", async 
   await expect(page.getByRole("alert")).toContainText("legacy floor model");
   await page.getByRole("button", { name: "Close import" }).click();
   await page.screenshot({
-    path: `${screenshots}/mobile.png`,
+    path: screenshotPath(`mobile.png`),
     fullPage: true,
   });
   expect(
@@ -108,7 +107,9 @@ for (const [example, outcome] of [
       page.getByRole("heading", { name: outcome, exact: true }),
     ).toBeVisible();
     await page.screenshot({
-      path: `${screenshots}/${outcome.startsWith("Case") ? "office" : "supply"}-result.png`,
+      path: screenshotPath(
+        `${outcome.startsWith("Case") ? "office" : "supply"}-result.png`,
+      ),
       fullPage: true,
     });
     expect(errors).toEqual([]);
@@ -148,9 +149,35 @@ test("operational data reconciliation and verified scheduling", async ({
   ]);
   expect(download.suggestedFilename()).toBe("schedule.csv");
   await page.screenshot({
-    path: `${screenshots}/scheduling.png`,
+    path: screenshotPath(`scheduling.png`),
     fullPage: true,
   });
+});
+
+test("assess a holdout and reopen the exact saved calibration", async ({
+  page,
+}) => {
+  await page.goto(WEB + "/?page=data");
+  await page
+    .getByRole("button", { name: "Assess calibration example" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Awaiting review" }),
+  ).toBeVisible();
+  await expect(page.getByText("1 of 1", { exact: true })).toBeVisible();
+  await page
+    .getByRole("link", { name: "Open saved calibration report" })
+    .click();
+  await expect(page).toHaveURL(/page=data&calibration=cal-[0-9a-f]{64}$/);
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Awaiting review" }),
+  ).toBeVisible();
+  const [exported] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Export calibration evidence" }).click(),
+  ]);
+  expect(exported.suggestedFilename()).toBe("forecast-calibration.json");
 });
 
 test("review exact proposal and deliver a dry run", async ({
@@ -184,6 +211,17 @@ test("review exact proposal and deliver a dry run", async ({
     .click();
   await page.getByLabel("Evidence experiment").selectOption(job.id);
   await page
+    .getByRole("link", { name: "Inspect experiment " + job.id })
+    .click();
+  await page.getByRole("link", { name: "Draft a dry-run proposal" }).click();
+  await expect(page.getByLabel("Evidence experiment")).toHaveValue(job.id);
+  await page
+    .getByLabel("What should change?")
+    .fill("Move the approval window earlier.");
+  await page
+    .getByLabel("Reason for the change")
+    .fill("Evaluate the impact on waiting time.");
+  await page
     .getByRole("button", { name: "Create proposal", exact: true })
     .click();
   await page.getByLabel("Reviewer label").first().fill("Browser reviewer");
@@ -199,7 +237,25 @@ test("review exact proposal and deliver a dry run", async ({
     "No operational system was changed",
   );
   await page.screenshot({
-    path: `${screenshots}/action-review.png`,
+    path: screenshotPath(`action-review.png`),
     fullPage: true,
   });
+});
+
+test("workspace help is reachable and starts capsule import", async ({
+  page,
+}) => {
+  await page.goto(process.env.TWINFLOW_WEB!);
+  await page.getByRole("link", { name: "Workspace help" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Workspace help" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Run failed, stopped, or interrupted"),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Import scenario", exact: true })
+    .last()
+    .click();
+  await expect(page.getByRole("dialog")).toBeVisible();
 });

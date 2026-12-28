@@ -50,6 +50,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +62,9 @@ from _fake_portfolio import (
 )
 from pydantic import BaseModel
 
+from twinflow.application._planning_claims import claim_key, input_digest
 from twinflow.application.linear_draft import LinearDraft
+from twinflow.application.plan_source import check_plan
 from twinflow.application.planning import (
     Blocked,
     CapabilityUnavailable,
@@ -76,9 +79,9 @@ from twinflow.application.portfolio_port import load_portfolio_api
 from twinflow.application.workspace import Workspace
 from twinflow.erp.build import RushOrder, build_problem_from_erp, build_rush_job
 from twinflow.erp.digest import snapshot_digest
-from twinflow.erp.profile import profile_digest
-from twinflow.erp.schema import ErpSnapshot
-from twinflow.scheduling import HoldOverride, SolveRequest, rank
+from twinflow.erp.profile import load_planning_profile, profile_digest
+from twinflow.erp.schema import ErpSnapshot, OutsideProcess, Vendor
+from twinflow.scheduling import HoldOverride, LockOverride, SolveRequest, rank
 
 CALLER = "arc"
 PLAN_KINDS = ("erp_snapshots", "problems", "portfolios", "plans")
@@ -345,6 +348,90 @@ def test_solve_portfolio_plan_records_carry_the_candidate_schedule(
     assert baseline["objective_values"]["makespan"] < delayed["objective_values"]["makespan"]
     assert [a["operation_id"] for a in baseline["assignments"]]
     assert len(baseline["assignments"]) == len(delayed["assignments"]) == 4
+
+
+def test_real_erp_portfolio_reproduces_verified_candidates(
+    workspace: Workspace, shop: ErpSnapshot
+) -> None:
+    planning = PlanningService(workspace, portfolio=load_portfolio_api(), max_workers=1)
+    try:
+        built = planning.build_problem(shop, tiny_profile())
+        original = _solve(
+            planning,
+            built.problem_id,
+            "real-lineage",
+            pipelines=("baseline",),
+            seed=17,
+            time_budget_seconds=2.0,
+        )
+        evidence = planning.get_portfolio_evidence(original.portfolio_id)
+        assert evidence.snapshot_digest == snapshot_digest(shop)
+        assert evidence.seed == 17
+        assert evidence.pipelines == ("baseline",)
+        assert any(candidate.verified for candidate in evidence.candidates)
+        restored = planning.replay_erp_portfolio(
+            original.portfolio_id, request_key="real-lineage-replay", caller_id=CALLER
+        )
+        reproduced = planning.get_portfolio_evidence(restored.portfolio_id)
+        assert reproduced.replay_of == original.portfolio_id
+        assert reproduced.outcome_digest == evidence.outcome_digest
+    finally:
+        planning.close()
+
+
+@pytest.mark.parametrize("record_kind", ["plans", "erp_snapshots"])
+def test_erp_portfolio_refuses_inconsistent_saved_inputs_or_evidence(
+    service: PlanningService, workspace: Workspace, portfolio: Any, built: Any, record_kind: str
+) -> None:
+    repository = workspace.repository
+    if record_kind == "plans":
+        record_id = portfolio.plan_ids[0]
+        record = repository.get(record_kind, record_id)
+        record["verified"] = not record["verified"]
+    else:
+        record_id = built.snapshot_digest
+        record = repository.get(record_kind, record_id)
+        record["snapshot"]["source"]["instance"] = "different-extract"
+    repository.update(record_kind, record_id, record)
+    before = _counts(workspace)
+    for call in (
+        lambda: service.get_portfolio_evidence(portfolio.portfolio_id),
+        lambda: service.replay_erp_portfolio(
+            portfolio.portfolio_id,
+            request_key="inconsistent-input",
+            caller_id=CALLER,
+        ),
+    ):
+        with pytest.raises(PlanningError) as exc:
+            call()
+        assert exc.value.code == "conflict"
+    assert _counts(workspace) == before
+
+
+def test_erp_portfolio_replay_never_stores_a_different_decision(
+    service: PlanningService,
+    workspace: Workspace,
+    portfolio: Any,
+    fake: FakePortfolioApi,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = fake.solve_portfolio
+
+    def different(*args: Any, **kwargs: Any) -> Any:
+        return original(*args, **kwargs).model_copy(update={"recommended": None})
+
+    monkeypatch.setattr(fake, "solve_portfolio", different)
+    before = _counts(workspace)
+    with pytest.raises(PlanningError, match="different candidate evidence"):
+        service.replay_erp_portfolio(
+            portfolio.portfolio_id, request_key="different-review", caller_id=CALLER
+        )
+    assert _counts(workspace) == before
+    monkeypatch.setattr(fake, "solve_portfolio", original)
+    replay = service.replay_erp_portfolio(
+        portfolio.portfolio_id, request_key="different-review", caller_id=CALLER
+    )
+    assert replay.portfolio_id != portfolio.portfolio_id
 
 
 def test_solve_portfolio_unknown_problem_is_not_found_and_never_solves(
@@ -807,6 +894,144 @@ def test_insert_rush_order_stores_one_plan_and_surfaces_relaxations(
     _assert_provisional(summary)
 
 
+def test_rush_from_resolved_plan_keeps_holds_fixed_assignments_and_prior_rush(
+    service: PlanningService,
+    workspace: Workspace,
+    shop: ErpSnapshot,
+) -> None:
+    built = service.build_problem(shop, tiny_profile())
+    initial = _solve(service, built.problem_id, "rush-fixed-base")
+    locks = tuple(
+        LockOverride(
+            id=f"commitment-{index}",
+            fact_ref="operator",
+            reason="firm shop commitment",
+            hardness="hard",
+            operation_id=operation.operation_id,
+            machine_id=operation.machine_id,
+            start=operation.start,
+        )
+        for index, operation in enumerate(service.get_plan(initial.recommended_plan_id).assignments)
+        if operation.job_id == "PO-1"
+    )
+    assert locks
+    resolved = service.resolve_with_overrides(
+        initial.recommended_plan_id,
+        (HOLD_PO2, *locks),
+        request_key="rush-fixed-hold",
+        caller_id=CALLER,
+    )
+    source_id = resolved.recommended_plan_id
+    assert source_id is not None
+
+    planning = PlanningService(workspace, portfolio=load_portfolio_api())
+    try:
+        first = planning.insert_rush_order(
+            source_id, _rush(), request_key="rush-fixed-first", caller_id=CALLER
+        )
+        second = planning.insert_rush_order(
+            first.plan_id,
+            _rush(order_id="RUSH-2"),
+            request_key="rush-fixed-second",
+            caller_id=CALLER,
+        )
+        assert first.verified and second.verified
+        assert second.previous_plan_id == first.plan_id
+        assert check_plan(workspace.repository, second.plan_id).status == "verified"
+        source_assignments = planning.get_plan(source_id).assignments
+        after = {
+            assignment.operation_id: assignment
+            for assignment in planning.get_plan(second.plan_id).assignments
+        }
+        assert {a.job_id for a in after.values()} == {"PO-1", "RUSH-1", "RUSH-2"}
+        for assignment in source_assignments:
+            assert after[assignment.operation_id].start == assignment.start
+            assert after[assignment.operation_id].machine_id == assignment.machine_id
+    finally:
+        planning.close()
+
+
+def test_rush_refuses_inconsistent_source_assignments_before_invoking_solver(
+    service: PlanningService,
+    workspace: Workspace,
+    fake: FakePortfolioApi,
+    plan_id: str,
+) -> None:
+    stored = workspace.repository.get("plans", plan_id)
+    assert stored["verified"] is True
+    stored["assignments"] = []
+    workspace.repository.update("plans", plan_id, stored)
+    before = _counts(workspace)
+    with pytest.raises(PlanningError) as failure:
+        service.insert_rush_order(plan_id, _rush(), request_key="rush-unverified", caller_id=CALLER)
+    assert failure.value.code == "plan_unverified"
+    assert fake.calls["insert_rush_order"] == 0
+    assert _counts(workspace) == before
+
+
+@pytest.mark.parametrize(("due_seconds", "fits"), [(200, False), (225, True)])
+def test_rush_dates_include_outside_lead_and_expose_displaced_orders(
+    workspace: Workspace,
+    shop: ErpSnapshot,
+    due_seconds: int,
+    fits: bool,
+) -> None:
+    routing = shop.routings[0]
+    outside = routing.operations[-1].model_copy(
+        update={
+            "op_id": "30",
+            "sequence": 30,
+            "options": (),
+            "outside": OutsideProcess(vendor_id="V1", lead_seconds=60.0),
+            "queue_seconds": 0.0,
+            "move_seconds": 0.0,
+        }
+    )
+    shop = shop.model_copy(
+        update={
+            "machines": shop.machines[:1],
+            "routings": (
+                routing.model_copy(update={"operations": (*routing.operations, outside)}),
+            ),
+            "production_orders": tuple(
+                order.model_copy(update={"due_date": shop.as_of.date()})
+                for order in shop.production_orders
+            ),
+            "vendors": (Vendor(id="V1", lineage=routing.lineage),),
+        }
+    )
+    profile = tiny_profile()
+    profile = profile.model_copy(
+        update={"erp": profile.erp.model_copy(update={"due_at": "start_of_day"})}
+    )
+    planning = PlanningService(workspace, portfolio=load_portfolio_api())
+    try:
+        built = planning.build_problem(shop, profile)
+        baseline = _solve(
+            planning, built.problem_id, "rush-displacement-base", pipelines=("baseline",)
+        )
+        assert baseline.recommended_plan_id is not None
+        result = planning.insert_rush_order(
+            baseline.recommended_plan_id,
+            _rush(quantity=1.0, due=shop.as_of + timedelta(seconds=due_seconds)),
+            request_key="rush-displacement",
+            caller_id=CALLER,
+        )
+        assert result.verified and result.date_estimate is not None
+        dates = result.date_estimate
+        assert (
+            dates.planned_shop_finish_at is not None and dates.planned_route_finish_at is not None
+        )
+        assert dates.planned_shop_finish_at <= dates.requested_due_at
+        assert dates.planned_route_finish_at - dates.planned_shop_finish_at == timedelta(seconds=60)
+        assert dates.meets_requested_date is fits
+        assert {impact.job_id for impact in result.displaced_commitments} == {"PO-1", "PO-2"}
+        assert all(impact.added_lateness_seconds > 0 for impact in result.displaced_commitments)
+        assert [row["job_id"] for row in result.relaxations] == ([] if fits else ["RUSH-1"])
+    finally:
+        planning.close()
+
+
 def test_insert_rush_order_item_without_routing_is_blocked_no_routing(
     service: PlanningService, plan_id: str, fake: FakePortfolioApi, workspace: Workspace
 ) -> None:
@@ -834,14 +1059,98 @@ def test_insert_rush_order_unknown_routing_id_is_blocked(
     assert fake.calls["insert_rush_order"] == 0
 
 
+def test_outside_only_rush_routing_cannot_produce_capacity_estimate(shop: ErpSnapshot) -> None:
+    routing = shop.routings[0]
+    outside = routing.operations[0].model_copy(
+        update={
+            "options": (),
+            "outside": OutsideProcess(vendor_id="V1", lead_seconds=60.0),
+        }
+    )
+    snapshot = shop.model_copy(
+        update={
+            "routings": (routing.model_copy(update={"operations": (outside,)}),),
+            "vendors": (Vendor(id="V1", lineage=routing.lineage),),
+        }
+    )
+    result = build_rush_job(snapshot, tiny_profile(), _rush())
+    assert isinstance(result, tuple)
+    assert [(issue.code, issue.severity) for issue in result] == [
+        ("no_in_plant_rush_operation", "hard")
+    ]
+
+
 def test_insert_rush_order_replays_without_solving(
-    service: PlanningService, plan_id: str, fake: FakePortfolioApi
+    service: PlanningService,
+    plan_id: str,
+    fake: FakePortfolioApi,
+    workspace: Workspace,
 ) -> None:
     first = service.insert_rush_order(plan_id, _rush(), request_key="i1", caller_id=CALLER)
     again = service.insert_rush_order(plan_id, _rush(), request_key="i1", caller_id=CALLER)
 
     assert again == first
     assert fake.calls["insert_rush_order"] == 1
+    # Omitting evidence inputs keeps claims from before material evidence readable.
+    prior_digest = input_digest(
+        "insert_rush_order",
+        {
+            "plan_id": plan_id,
+            "rush": _rush().model_dump(mode="json", exclude={"bom_id", "material_site_id"}),
+            "time_budget_seconds": None,
+            "seed": 0,
+        },
+    )
+    claim = workspace.repository.find_request_claim(claim_key(CALLER, "i1"))
+    assert claim == (prior_digest, f"plans/{first.plan_id}")
+
+
+def test_rush_material_shortage_keeps_verified_ridgeview_capacity_candidate(
+    workspace: Workspace,
+) -> None:
+    fixture = Path(__file__).resolve().parents[2] / "examples/erp-import-sample/erp-snapshot.json"
+    snapshot = ErpSnapshot.model_validate_json(fixture.read_text())
+
+    planning = PlanningService(workspace, portfolio=load_portfolio_api())
+    try:
+        built = planning.build_problem(snapshot, load_planning_profile(""))
+        baseline = _solve(
+            planning,
+            built.problem_id,
+            "ridgeview-material-base",
+            pipelines=("baseline",),
+            time_budget_seconds=6,
+        )
+        assert baseline.recommended_plan_id is not None
+        rush = RushOrder.model_validate(
+            {
+                "order_id": "RUSH-FIXTURE",
+                "item_id": "SPR-001",
+                "routing_id": "RT-SPR-001",
+                "bom_id": "BOM-SPR-001",
+                "material_site_id": "MAIN",
+                "quantity": 1,
+                "due": "2026-10-22T17:00:00-05:00",
+            }
+        )
+        result = planning.insert_rush_order(
+            baseline.recommended_plan_id,
+            rush,
+            request_key="ridgeview-material-short",
+            caller_id=CALLER,
+            time_budget_seconds=8,
+        )
+        assert result.verified and result.date_estimate is not None
+        assert result.date_estimate.meets_requested_date is True
+        assert result.material_evidence is not None and result.material_evidence.status == "short"
+        assert result.material_evidence.snapshot_digest == built.snapshot_digest
+        assert check_plan(workspace.repository, result.plan_id).status == "verified"
+        stored = workspace.repository.get("plans", result.plan_id)
+        assert stored["summary"]["material_evidence"] == result.material_evidence.model_dump(
+            mode="json"
+        )
+    finally:
+        planning.close()
 
 
 # --- compare_plans --------------------------------------------------------------------------------

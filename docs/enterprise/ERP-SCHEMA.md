@@ -16,6 +16,7 @@ The machine-readable schema is `erp.schema.json` (the MCP tool `erp_schema` retu
 ## Units and time convention
 
 - Durations are in seconds (`setup_seconds`, `run_seconds_per_unit`, `fixed_run_seconds`, `queue_seconds`, `move_seconds`, `lead_seconds`). Convert minutes and days in the mapper.
+- Inventory balances and material requirements carry an item ID. Express their quantities in that item's stock unit (`Item.uom`) in the mapper. The rush material check also requires the BOM component unit to match that stock unit.
 - Instants are timezone-aware datetimes (`as_of`, `received_at`, `actual_start`). A datetime without an offset is refused. Twinflow plans in real elapsed seconds from `as_of`.
 - Calendar facts are plant-local. `TimeWindow` and `OvertimeWindow` use whole minutes after local midnight (`start_minute` 0 to 1439, `end_minute` 0 to 1440). `weekday` is 0 for Monday to 6 for Sunday. A window with `end_minute <= start_minute` runs on into the next local day (a night shift).
 - Dates (`release_date`, `due_date`, `requested_date`, `promised_date`, exception `date`) are plant-local calendar dates with no time. `plant_timezone` is an IANA name such as `America/Chicago`.

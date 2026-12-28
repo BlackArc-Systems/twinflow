@@ -3,18 +3,26 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field, model_validator
 
-from twinflow.application.decision_tools import DecisionTools, ScheduleRequestError
+from twinflow.application.decision_tools import (
+    DecisionTools,
+    OperationalSnapshotRequest,
+    ScheduleRequestError,
+    SourceBatchRequest,
+)
 from twinflow.application.solver_port import UnsupportedSolver
 from twinflow.application.workspace import Workspace
+from twinflow.data.calibration import CalibrationRequest
+from twinflow.data.demand_forecast import DemandForecastRequest
 from twinflow.data.errors import DataError, EventConflictError
 from twinflow.scheduling import SCHEMA_VERSION
 from twinflow.scheduling.seam import OptionalDependencyError
+from twinflow.service.auth import Caller
 from twinflow.service.workspace import StrictModel
 
 log = logging.getLogger(__name__)
@@ -30,11 +38,6 @@ class AnswerRequest(StrictModel):
 
 class EventBatch(StrictModel):
     records: list[dict[str, Any]] = Field(min_length=1, max_length=1000)
-
-
-class SnapshotRequest(StrictModel):
-    known_at: str
-    freshness_rules: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
 
 
 class QueryRequest(StrictModel):
@@ -96,9 +99,14 @@ class ScheduleSimulationRequest(StrictModel):
     request_key: str = Field(min_length=1, max_length=200)
 
 
-def decision_router(workspace: Workspace) -> APIRouter:
+def decision_router(workspace: Workspace, tools: DecisionTools) -> APIRouter:
     router = APIRouter(prefix="/api/workspace", tags=["Decision tools"])
-    tools = DecisionTools(workspace)
+
+    def require_workspace_scope(http: Request, scope: str) -> Caller:
+        caller = cast(Caller, http.state.caller)
+        if not caller.allows(scope):
+            raise HTTPException(403, f"The {scope} scope is required for this operation")
+        return caller
 
     @router.get("/tool-contracts")
     def contracts() -> dict[str, Any]:
@@ -118,7 +126,8 @@ def decision_router(workspace: Workspace) -> APIRouter:
             raise HTTPException(422, str(exc)) from exc
 
     @router.post("/data/events", status_code=201)
-    def ingest(request: EventBatch) -> dict[str, int]:
+    def ingest(request: EventBatch, http: Request) -> dict[str, int]:
+        require_workspace_scope(http, "plan")
         try:
             return tools.ingest(request.records)
         except EventConflictError as exc:
@@ -127,15 +136,119 @@ def decision_router(workspace: Workspace) -> APIRouter:
             raise HTTPException(422, str(exc)) from exc
 
     @router.post("/data/snapshots", status_code=201)
-    def snapshot(request: SnapshotRequest) -> dict[str, Any]:
+    def snapshot(request: OperationalSnapshotRequest, http: Request) -> dict[str, Any]:
+        require_workspace_scope(http, "plan")
         try:
-            return tools.snapshot(request.known_at, request.freshness_rules)
+            return tools.snapshot(request)
         except (ValueError, TypeError) as exc:
             raise HTTPException(422, str(exc)) from exc
 
+    @router.post("/data/source-batches", status_code=201)
+    def ingest_source_batch(request: SourceBatchRequest, http: Request) -> dict[str, Any]:
+        caller = require_workspace_scope(http, "plan")
+        try:
+            result = tools.ingest_source_batch(request)
+        except EventConflictError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (DataError, ValueError, TypeError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        workspace.repository.append_audit(
+            workspace.now(),
+            "ingest_source_batch",
+            "operational_batches",
+            result["digest"],
+            "accepted",
+            http.state.correlation_id,
+            caller_id=caller.caller_id,
+        )
+        return result
+
+    @router.get("/data/source-cursor")
+    def source_cursor(
+        http: Request,
+        site_id: str = Query(min_length=1, max_length=256),
+        source: str = Query(min_length=1, max_length=256),
+    ) -> dict[str, str | None]:
+        require_workspace_scope(http, "read")
+        return tools.operational_source_cursor(site_id, source)
+
+    @router.get("/data/source-batches")
+    def source_batch(
+        http: Request,
+        site_id: str = Query(min_length=1, max_length=256),
+        source: str = Query(min_length=1, max_length=256),
+        batch_id: str = Query(min_length=1, max_length=256),
+    ) -> dict[str, Any]:
+        require_workspace_scope(http, "read")
+        receipt = tools.operational_source_batch(site_id, source, batch_id)
+        if receipt is None:
+            raise HTTPException(404, "Source batch not found")
+        return receipt
+
     @router.get("/data/snapshots")
-    def snapshots() -> list[dict[str, Any]]:
+    def snapshots(http: Request) -> list[dict[str, Any]]:
+        require_workspace_scope(http, "read")
         return workspace.repository.list("snapshots")
+
+    @router.get("/data/snapshots/{snapshot_id}")
+    def get_snapshot(snapshot_id: str, http: Request) -> dict[str, Any]:
+        require_workspace_scope(http, "read")
+        try:
+            return tools.operational_snapshot(snapshot_id)
+        except KeyError as exc:
+            raise HTTPException(404, "Operational snapshot not found") from exc
+
+    @router.post("/data/demand-forecasts", status_code=201)
+    def forecast_demand(request: DemandForecastRequest, http: Request) -> dict[str, object]:
+        caller = require_workspace_scope(http, "plan")
+        try:
+            record = tools.demand_forecast(request)
+        except (ValueError, OverflowError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        workspace.repository.append_audit(
+            workspace.now(),
+            "forecast_demand",
+            "demand_forecasts",
+            str(record["id"]),
+            "accepted",
+            http.state.correlation_id,
+            caller_id=caller.caller_id,
+        )
+        return record
+
+    @router.get("/data/demand-forecasts/{forecast_id}")
+    def get_demand_forecast(forecast_id: str, http: Request) -> dict[str, Any]:
+        require_workspace_scope(http, "read")
+        try:
+            return tools.get_demand_forecast(forecast_id)
+        except KeyError as exc:
+            raise HTTPException(404, "Demand forecast not found") from exc
+
+    @router.post("/data/calibrations", status_code=201)
+    def calibrate(request: CalibrationRequest, http: Request) -> dict[str, object]:
+        caller = require_workspace_scope(http, "plan")
+        try:
+            record = tools.calibrate(request)
+        except (ValueError, OverflowError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        workspace.repository.append_audit(
+            workspace.now(),
+            "calibrate_forecast",
+            "forecast_calibrations",
+            str(record["id"]),
+            "accepted",
+            http.state.correlation_id,
+            caller_id=caller.caller_id,
+        )
+        return record
+
+    @router.get("/data/calibrations/{calibration_id}")
+    def get_calibration(calibration_id: str, http: Request) -> dict[str, Any]:
+        require_workspace_scope(http, "read")
+        try:
+            return tools.get_calibration(calibration_id)
+        except KeyError as exc:
+            raise HTTPException(404, "Calibration report not found") from exc
 
     @router.post("/jobs/{job_id}/query")
     def query(job_id: str, request: QueryRequest) -> dict[str, Any]:
@@ -148,10 +261,12 @@ def decision_router(workspace: Workspace) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @router.post("/schedules", status_code=201, response_model=None)
-    def schedule(request: ScheduleRequest) -> dict[str, Any] | JSONResponse:
+    def schedule_reply(
+        request: ScheduleRequest, *, preflight: bool
+    ) -> dict[str, Any] | JSONResponse:
         try:
-            return tools.schedule(request.request, request.backend, request.time_limit)
+            operation = tools.schedule_preflight if preflight else tools.schedule
+            return operation(request.request, request.backend, request.time_limit)
         except ScheduleRequestError as exc:
             detail = [issue.model_dump(mode="json") for issue in exc.issues]
             raise HTTPException(422, detail) from exc
@@ -164,8 +279,23 @@ def decision_router(workspace: Workspace) -> APIRouter:
             log.warning("schedule request failed: %s", type(exc).__name__, exc_info=exc)
             raise HTTPException(422, "The schedule request could not be solved") from exc
 
+    @router.post("/schedules", status_code=201, response_model=None)
+    def schedule(request: ScheduleRequest, http: Request) -> dict[str, Any] | JSONResponse:
+        require_workspace_scope(http, "plan")
+        return schedule_reply(request, preflight=False)
+
+    @router.post("/schedules/preflight", response_model=None)
+    def preflight_schedule(
+        request: ScheduleRequest, http: Request
+    ) -> dict[str, Any] | JSONResponse:
+        require_workspace_scope(http, "plan")
+        return schedule_reply(request, preflight=True)
+
     @router.post("/schedule-uploads/preview")
-    def preview_schedule_upload(request: ScheduleUploadPreviewRequest) -> dict[str, Any]:
+    def preview_schedule_upload(
+        request: ScheduleUploadPreviewRequest, http: Request
+    ) -> dict[str, Any]:
+        require_workspace_scope(http, "read")
         try:
             return workspace.preview_schedule_upload(
                 request.scenario_id, request.filename, request.content_base64, request.mapping
@@ -176,7 +306,10 @@ def decision_router(workspace: Workspace) -> APIRouter:
             raise HTTPException(422, str(exc)) from exc
 
     @router.post("/schedule-uploads/commit", status_code=201)
-    def commit_schedule_upload(request: ScheduleUploadCommitRequest) -> dict[str, Any]:
+    def commit_schedule_upload(
+        request: ScheduleUploadCommitRequest, http: Request
+    ) -> dict[str, Any]:
+        require_workspace_scope(http, "plan")
         try:
             return workspace.commit_schedule_upload(
                 request.scenario_id,
@@ -191,7 +324,8 @@ def decision_router(workspace: Workspace) -> APIRouter:
             raise HTTPException(422, str(exc)) from exc
 
     @router.get("/schedule-snapshots/{snapshot_id}")
-    def schedule_snapshot(snapshot_id: str) -> dict[str, Any]:
+    def schedule_snapshot(snapshot_id: str, http: Request) -> dict[str, Any]:
+        require_workspace_scope(http, "read")
         try:
             return workspace.repository.get("schedule_snapshots", snapshot_id)
         except KeyError as exc:
@@ -199,8 +333,9 @@ def decision_router(workspace: Workspace) -> APIRouter:
 
     @router.post("/schedule-snapshots/{snapshot_id}/simulate-baseline", status_code=202)
     def simulate_schedule_baseline(
-        snapshot_id: str, request: ScheduleSimulationRequest
+        snapshot_id: str, request: ScheduleSimulationRequest, http: Request
     ) -> dict[str, Any]:
+        require_workspace_scope(http, "plan")
         try:
             return workspace.submit_schedule_baseline(
                 snapshot_id, request.reps, request.seed, request.request_key
@@ -212,8 +347,9 @@ def decision_router(workspace: Workspace) -> APIRouter:
 
     @router.post("/schedule-snapshots/{snapshot_id}/solve", response_model=None)
     def solve_schedule_snapshot(
-        snapshot_id: str, request: ScheduleSolveRequest
+        snapshot_id: str, request: ScheduleSolveRequest, http: Request
     ) -> dict[str, Any] | JSONResponse:
+        require_workspace_scope(http, "plan")
         try:
             return workspace.solve_schedule_snapshot(
                 snapshot_id, request.backend, request.time_limit
@@ -228,14 +364,16 @@ def decision_router(workspace: Workspace) -> APIRouter:
             raise HTTPException(422, str(exc)) from exc
 
     @router.get("/schedule-plans/{plan_id}")
-    def schedule_plan(plan_id: str) -> dict[str, Any]:
+    def schedule_plan(plan_id: str, http: Request) -> dict[str, Any]:
+        require_workspace_scope(http, "read")
         try:
             return workspace.repository.get("schedule_plans", plan_id)
         except KeyError as exc:
             raise HTTPException(404, "Schedule plan not found") from exc
 
     @router.get("/schedules")
-    def schedules() -> list[dict[str, Any]]:
+    def schedules(http: Request) -> list[dict[str, Any]]:
+        require_workspace_scope(http, "read")
         return workspace.repository.list("schedules")
 
     return router

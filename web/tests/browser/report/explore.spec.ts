@@ -1,4 +1,5 @@
 // Compare two and What if inside the offline race file (TF-006 B-15 to B-17).
+import { screenshotPath } from "../screenshots";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { pathToFileURL } from "node:url";
@@ -84,10 +85,10 @@ for (const width of [1280, 820]) {
     await open(page);
     await page.locator("#compare").scrollIntoViewIfNeeded();
     await page.locator("#compare").screenshot({
-      path: `tests/browser/__screens__/race-compare-${width}.png`,
+      path: screenshotPath(`race-compare-${width}.png`),
     });
     await page.locator("#whatif").screenshot({
-      path: `tests/browser/__screens__/race-whatif-${width}.png`,
+      path: screenshotPath(`race-whatif-${width}.png`),
     });
   });
 }

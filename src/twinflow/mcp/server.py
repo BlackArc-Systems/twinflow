@@ -34,6 +34,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--workspace-root", required=True, type=Path)
     parser.add_argument("--models-root", default=Path("examples"), type=Path)
     parser.add_argument("--caller-id", default=STDIO_CALLER_ID)
+    parser.add_argument("--operational-profiles", type=Path)
     return parser
 
 
@@ -56,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         services = ToolServices(
             workspace=workspace,
-            decisions=DecisionTools(workspace),
+            decisions=DecisionTools(workspace, profile_file=args.operational_profiles),
             planning=planning,
             artifacts=None,
             models_root=args.models_root,

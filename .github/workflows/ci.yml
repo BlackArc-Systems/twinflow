@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  UV_VERSION: "0.14.0"
+
 jobs:
   quality:
     runs-on: ubuntu-latest
@@ -15,21 +18,43 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"  # numpy 2.x stubs need mypy target >=3.12; runtime floor is 3.11
-      - name: Install
+      - name: Install locked tools and dependencies
+        id: python-dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev,api,agent,scheduling]"
-      # Every gate FAILS the build on any finding.
-      - name: Ruff lint
-        run: ruff check .
-      - name: Ruff format
-        run: ruff format --check .
+          sudo apt-get update -qq
+          sudo apt-get install -y libjpeg-dev zlib1g-dev
+          python -m pip install "uv==$UV_VERSION"
+          uv sync --locked --all-extras
+      # Source, tests and top-level tooling are the formatting boundary. Documentation
+      # snippets and generated/prototype assets are exercised by the docs tests.
+      - name: Ruff lint and format
+        if: ${{ !cancelled() && steps.python-dependencies.outcome == 'success' }}
+        run: |
+          uv run --no-sync ruff check src tests scripts
+          uv run --no-sync ruff format --check src tests scripts
       - name: Mypy (strict)
-        run: mypy --strict src
+        if: ${{ !cancelled() && steps.python-dependencies.outcome == 'success' }}
+        run: uv run --no-sync mypy --strict src
       - name: Tests
-        run: pytest
-      - name: Dependency audit (simpleeval CVE gate)
-        run: pip-audit
+        if: ${{ !cancelled() && steps.python-dependencies.outcome == 'success' }}
+        run: uv run --no-sync python -m pytest
+      - name: Documented starter smoke
+        if: ${{ !cancelled() && steps.python-dependencies.outcome == 'success' }}
+        run: uv run --no-sync python scripts/smoke_starter.py
+      - name: Operational replay across clients
+        if: ${{ !cancelled() && steps.python-dependencies.outcome == 'success' }}
+        run: uv run --no-sync python scripts/smoke_client_replay.py
+      - name: Published contract versions
+        if: ${{ !cancelled() && steps.python-dependencies.outcome == 'success' }}
+        run: uv run --no-sync python scripts/support_versions.py
+      - name: Dependency audit
+        if: ${{ !cancelled() && steps.python-dependencies.outcome == 'success' }}
+        run: |
+          # PyPI's audit endpoint cannot look up the pinned upstream Pillow source build.
+          # Verify its provenance and chart rendering before scanning the registry packages.
+          uv run --no-sync python scripts/smoke_wheel.py charts
+          uv export --locked --no-dev --no-emit-project --no-emit-package pillow --extra api --extra agent --extra scheduling --extra charts --output-file "$RUNNER_TEMP/twinflow-requirements.txt"
+          uv run --no-sync pip-audit --disable-pip --no-deps -r "$RUNNER_TEMP/twinflow-requirements.txt"
 
   workspace-browser:
     runs-on: ubuntu-latest
@@ -44,8 +69,11 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Install API and optimizer
-        run: pip install -e ".[api,scheduling]"
+        run: |
+          python -m pip install "uv==$UV_VERSION"
+          uv sync --locked --extra api --extra scheduling
       - name: Install workspace
+        id: web-dependencies
         working-directory: web
         run: npm ci
       - name: Build and check workspace
@@ -54,26 +82,138 @@ jobs:
           npm run build
           npm run format:check
           npm test
-          npm run check:report
-          npm audit --audit-level=moderate
-          npx playwright install --with-deps chromium
+          npm run check:types
+      - name: Check offline decision report
+        if: ${{ !cancelled() && steps.web-dependencies.outcome == 'success' }}
+        working-directory: web
+        run: npm run check:report
+      - name: Check offline process report
+        if: ${{ !cancelled() && steps.web-dependencies.outcome == 'success' }}
+        working-directory: web
+        run: npm run check:process
+      - name: Audit web dependencies
+        working-directory: web
+        run: npm audit --audit-level=moderate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workspace-build
+          path: web/dist
+          if-no-files-found: error
+      - name: Install Chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
       - name: Browser workflows
+        working-directory: web
+        run: npm run test:browser
+      - name: Built workspace over the same origin
+        working-directory: web
         run: |
-          python -m twinflow.service.serve --workspace-root /tmp/twinflow-ci > /tmp/twinflow-api.log 2>&1 &
-          API_PID=$!
-          npm --prefix web run dev -- --host 127.0.0.1 > /tmp/twinflow-ui.log 2>&1 &
-          UI_PID=$!
-          trap 'kill "$API_PID" "$UI_PID"' EXIT
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:8000/health && curl --fail --silent http://127.0.0.1:5173 > /dev/null; then break; fi
-            sleep 1
-          done
-          npm --prefix web run test:browser
+          TWINFLOW_TEST_WEB_ROOT="$PWD/dist" npx playwright test tests/browser/workspace.spec.ts tests/browser/enterprise-workspace.spec.ts --output=test-results/production
+      - name: Process workspace workflow
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: npm run test:process-e2e
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: workspace-browser-evidence
-          path: |
-            web/test-results
-            /tmp/twinflow-api.log
-            /tmp/twinflow-ui.log
+          path: web/test-results
+
+  wheel-install:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.11"
+            profile: core
+            extras: ""
+          - python: "3.11"
+            profile: api
+            extras: "[api]"
+          - python: "3.12"
+            profile: agent
+            extras: "[api,agent]"
+          - python: "3.12"
+            profile: charts
+            extras: "[charts]"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install chart build dependencies
+        if: matrix.profile == 'charts'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libjpeg-dev zlib1g-dev
+      - name: Build and install wheel
+        env:
+          TWINFLOW_WHEEL_EXTRAS: ${{ matrix.extras }}
+        run: |
+          python -m pip install "uv==$UV_VERSION"
+          uv build --wheel --out-dir "$RUNNER_TEMP/wheels"
+          uv venv --python "$(command -v python)" "$RUNNER_TEMP/wheel-venv"
+          wheel=$(find "$RUNNER_TEMP/wheels" -name 'twinflow-*.whl' -print -quit)
+          uv pip install --python "$RUNNER_TEMP/wheel-venv/bin/python" "$wheel$TWINFLOW_WHEEL_EXTRAS"
+      - name: Smoke installed wheel from outside the checkout
+        env:
+          TWINFLOW_WHEEL_PROFILE: ${{ matrix.profile }}
+        run: |
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_wheel.py" "$TWINFLOW_WHEEL_PROFILE"
+      - uses: actions/upload-artifact@v4
+        if: matrix.profile == 'agent'
+        with:
+          name: installed-wheel
+          path: ${{ runner.temp }}/wheels/*.whl
+          if-no-files-found: error
+
+  release-candidate:
+    needs: [quality, workspace-browser, wheel-install]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          name: installed-wheel
+          path: candidate/wheels
+      - uses: actions/download-artifact@v4
+        with:
+          name: workspace-build
+          path: candidate/web
+      - name: Rehearse bundled installation and recovery
+        run: |
+          python -m pip install "uv==$UV_VERSION"
+          uv export --quiet --locked --no-dev --no-emit-project --extra api --extra agent --extra scheduling --output-file candidate/runtime-requirements.txt
+          uv venv --python "$(command -v python)" "$RUNNER_TEMP/candidate-venv"
+          candidate_python="$RUNNER_TEMP/candidate-venv/bin/python"
+          wheel=$(find "$GITHUB_WORKSPACE/candidate/wheels" -name 'twinflow-*.whl' -print -quit)
+          uv pip install --python "$candidate_python" --require-hashes -r candidate/runtime-requirements.txt
+          uv pip install --python "$candidate_python" --no-deps "${wheel}[api,agent,scheduling]"
+          uv pip check --python "$candidate_python"
+          "$candidate_python" -I -c "from importlib.metadata import version; print(version('twinflow'))" > candidate/VERSION
+          mkdir -p candidate/examples
+          cp -R examples/{capsules,cnc-shop,data,erp-import-sample,scheduling,spring} candidate/examples/
+          cd "$RUNNER_TEMP"
+          "$candidate_python" -I "$GITHUB_WORKSPACE/scripts/smoke_release.py" --web "$GITHUB_WORKSPACE/candidate/web" --examples "$GITHUB_WORKSPACE/candidate/examples" --fixture "$GITHUB_WORKSPACE/candidate/examples/capsules/office.twin.yaml" --report "$GITHUB_WORKSPACE/candidate/verification.json"
+      - name: Assemble versioned candidate
+        run: |
+          mkdir -p candidate/licenses candidate/sbom
+          cp web/src/decision/fonts/*-OFL.txt candidate/licenses
+          uv export --quiet --locked --no-dev --format cyclonedx1.5 --extra api --extra agent --extra scheduling --output-file candidate/sbom/python-runtime.cdx.json
+          npm --prefix web sbom --package-lock-only --sbom-type application --sbom-format cyclonedx > candidate/sbom/web-build-inputs.cdx.json
+          cd candidate
+          printf '%s\n' "$GITHUB_SHA" > SOURCE-REVISION
+          find web wheels examples licenses sbom VERSION SOURCE-REVISION runtime-requirements.txt verification.json -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: twinflow-release-candidate
+          path: candidate

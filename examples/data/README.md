@@ -16,6 +16,7 @@ for the full field reference.
   `ingested_at` (when it was learned) &mdash; the two separate timestamps
   this module is built around. A later revision of the same
   `(source, event_id)` supersedes an earlier one without deleting it.
+  Events may also carry `site_id`; identity is scoped by site when provided.
 - **`freshness-rules.json`** &mdash; two named rules (`erp orders`,
   `MES WIP`), each capping how old a source's latest event may be
   (`maximum_age_seconds`) before a snapshot is marked stale for that rule.
@@ -59,6 +60,8 @@ twinflow data validate-forecasts examples/data/forecasts.json examples/data/actu
   `--freshness-rules`), and a content-derived `snapshot_id`. `--save`
   persists it so it can be retrieved again later by ID. `ready` is `true`
   only when every configured freshness rule passes.
+- **`show-snapshot`** &mdash; loads an exact saved snapshot by ID from the
+  same SQLite database, preserving the stored provenance document.
 - **`validate-forecasts`** &mdash; pairs each forecast against its actual
   and reports mean/median absolute error in days, quantile coverage, and
   improvement over the declared baseline, both overall and broken out by

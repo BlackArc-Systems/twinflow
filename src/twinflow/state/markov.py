@@ -144,7 +144,7 @@ class ChainCounter:
         self._label = _labeller(view, demand_rate or {}, families or {})
         self._visits: Counter[str] = Counter()  # insertion order = first seen
         self._pairs: Counter[tuple[str, str]] = Counter()
-        self._money: dict[str, npt.NDArray[np.float64]] = {}
+        self._money: dict[str, list[float]] = {}
         self.moves = 0
 
     def add(self, moves: Sequence[Move]) -> None:
@@ -164,12 +164,12 @@ class ChainCounter:
             self._visits[now] += 1
             self._pairs[(now, nxt)] += 1
             ledger = move.ledger
-            parts = [getattr(ledger, p) for p in LEDGER_PARTS]
             row = self._money.get(now)
             if row is None:
-                self._money[now] = np.array(parts, dtype=float)
+                self._money[now] = [getattr(ledger, part) for part in LEDGER_PARTS]
             else:
-                row += parts
+                for column, part in enumerate(LEDGER_PARTS):
+                    row[column] += getattr(ledger, part)
             self.moves += 1
 
     def chain(self, *, top_k: int = 15, min_prob: float = 0.05) -> MarkovChain:
@@ -211,10 +211,10 @@ class ChainCounter:
     def _state_money(self) -> dict[str, StateMoney]:
         out: dict[str, StateMoney] = {}
         for state, total in self._money.items():
-            mean = total / self._visits[state]
-            means = dict(zip(LEDGER_PARTS, (float(x) for x in mean), strict=True))
+            visits = self._visits[state]
+            means = dict(zip(LEDGER_PARTS, (value / visits for value in total), strict=True))
             net = means["revenue"] - sum(v for k, v in means.items() if k != "revenue")
-            out[state] = StateMoney(visits=self._visits[state], total=net, **means)
+            out[state] = StateMoney(visits=visits, total=net, **means)
         return out
 
 

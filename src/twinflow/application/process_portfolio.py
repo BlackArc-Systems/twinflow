@@ -10,16 +10,19 @@ and which projects have no improve run yet.
 from __future__ import annotations
 
 import builtins
+import hashlib
+import json
 from typing import Any
 
 from twinflow.application.process_port import ProcessCaller, ProcessUnavailable
 from twinflow.application.process_projects import ProcessProjects
-from twinflow.application.process_runs import ProcessRuns, RunBlocked, RunRefused
+from twinflow.application.process_runs import ProcessRuns, RunBlocked, RunRefused, as_dict
 from twinflow.application.process_store import ProcessStore, slug
 from twinflow.application.repository import WorkspaceRepository
 
 NO_CLIENT = {"id": "no-client", "label": "No client"}
 ONLY = ("stale", "missing", "all")
+_REFRESH_KIND = "process_refreshes"
 
 
 def _plural(count: int, word: str) -> str:
@@ -30,6 +33,26 @@ def _plural(count: int, word: str) -> str:
         if word.endswith("s")
         else f"{count} {word}s"
     )
+
+
+def _portfolio_input(project_id: str, result: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Give the rollup scoped identities without changing the underlying run record."""
+    about = as_dict(result.get("about"))
+    process = as_dict(about.get("process"))
+    local_id = str(process.get("id", project_id))
+    scenarios = result.get("scenarios", [])
+    if scenarios and scenarios[0].get("status") == "ok":
+        baseline = scenarios[0]
+        resources = [
+            {**row, "id": f"{project_id}:{row['id']}", "source_resource_id": row["id"]}
+            for row in baseline.get("resources", [])
+        ]
+        scenarios = [{**baseline, "resources": resources}, *scenarios[1:]]
+    return local_id, {
+        **result,
+        "about": {**about, "process": {**process, "id": project_id}},
+        "scenarios": scenarios,
+    }
 
 
 class ProcessPortfolio:
@@ -56,10 +79,18 @@ class ProcessPortfolio:
         return {"id": str(found.get("id") or slug(found["label"])), "label": str(found["label"])}
 
     def _process_ids(self) -> builtins.list[str]:
+        projects: builtins.list[str] = []
+        cursor = None
+        while True:
+            rows, cursor = self.repository.page("projects", before=cursor, limit=1000)
+            projects.extend(row["id"] for row in rows if self.projects.is_process(row["id"]))
+            if cursor is None:
+                return projects
+
+    def history_projects(self, client_id: str) -> builtins.list[str]:
+        """Current portfolio membership used by scoped history and its facets."""
         return [
-            record["id"]
-            for record in self.repository.list("projects", 1000)
-            if self.projects.is_process(record["id"])
+            project for project in self._process_ids() if self._client(project)["id"] == client_id
         ]
 
     def clients(self) -> builtins.list[dict[str, Any]]:
@@ -71,7 +102,7 @@ class ProcessPortfolio:
         return sorted(found.values(), key=lambda c: (c["id"] == NO_CLIENT["id"], c["label"]))
 
     def _members(self, client_id: str) -> tuple[dict[str, str], builtins.list[str]]:
-        members = [p for p in self._process_ids() if self._client(p)["id"] == client_id]
+        members = self.history_projects(client_id)
         if not members:
             raise KeyError(client_id)
         return self._client(members[0]), members
@@ -102,23 +133,27 @@ class ProcessPortfolio:
         """The client's portfolio with the workspace fields of B.7."""
         client, members = self._members(client_id)
         runs = {p: self._newest_improve(p) for p in members}
-        results = [job["result"] for job in runs.values() if job is not None]
-        doc = self._build(client["label"], results)
-        by_process: dict[str, str] = {}
-        for project_id, job in runs.items():
-            if job is not None:
-                about = job["result"].get("about", {})
-                by_process[str(about.get("process", {}).get("id", project_id))] = project_id
+        scoped = {
+            project_id: _portfolio_input(project_id, job["result"])
+            for project_id, job in runs.items()
+            if job is not None
+        }
+        doc = self._build(client["label"], [result for _, result in scoped.values()])
         stale = {p: self._stale(p, j) for p, j in runs.items() if j is not None}
         for row in doc.get("processes", []):
-            owner = by_process.get(row.get("id"))
-            job = runs.get(owner) if owner else None
-            row.update(self._row_fields(owner, job, stale.get(owner or "")))
+            project = row["id"]
+            job = runs.get(project)
+            row.update(self._row_fields(project, job, stale.get(project)))
+            if project in scoped:
+                row["process_id"] = scoped[project][0]
         for change in doc.get("changes", []):
-            owner = by_process.get(change.get("process"))
-            job = runs.get(owner) if owner else None
-            change["run_id"] = job["id"] if job else None
-            change["stale"] = bool(owner and stale.get(owner))
+            project = change["process"]
+            job = runs.get(project)
+            if job is not None:
+                change["id"] = f"{project}:{job['id']}"
+                change["process_id"] = scoped[project][0]
+                change["run_id"] = job["id"]
+            change["stale"] = bool(stale.get(project))
         missing = [p for p, j in runs.items() if j is None]
         doc.setdefault("processes", [])
         doc["processes"] += [self._not_run(p) for p in missing]
@@ -126,7 +161,7 @@ class ProcessPortfolio:
         doc["client"] = {
             **client,
             "projects": len(members),
-            "ran": len(results),
+            "ran": len(scoped),
             "failed": sum(1 for r in doc["processes"] if r.get("status") == "failed"),
             "stale": stale_count,
             "missing": len(missing),
@@ -246,22 +281,54 @@ class ProcessPortfolio:
             for job in rows:
                 if job.get("group", "") and str(job["group"]).startswith("g-refresh"):
                     groups.setdefault(job["group"], []).append(job)
+        active_statuses = {"queued", "running", "cancel_requested"}
         active = [
-            g for g in groups.values() if any(j["status"] in ("queued", "running") for j in g)
+            jobs
+            for jobs in groups.values()
+            if any(job["status"] in active_statuses for job in jobs)
         ]
         if not active:
             return None
         jobs = active[0]
-        done = sum(1 for j in jobs if j["status"] not in ("queued", "running", "cancel_requested"))
+        done = sum(1 for job in jobs if job["status"] not in active_statuses)
         return {"done": done, "of": len(jobs)}
 
     def refresh(self, client_id: str, only: str, request_key: str) -> dict[str, Any]:
-        """Submit an improve run for each stale, missing, or every project of the client."""
+        """Keep a durable selection and return the outcome for every selected project."""
         if only not in ONLY:
             raise RunRefused("Refresh only stale, missing or all processes.")
+        digest = hashlib.sha256(json.dumps([client_id, request_key]).encode()).hexdigest()
+        group = f"g-refresh-{digest[:24]}"
+        with self.store.lock():
+            try:
+                refresh = self.repository.get(_REFRESH_KIND, group)
+            except KeyError:
+                refresh = {
+                    "id": group,
+                    "only": only,
+                    "projects": self._refresh_projects(client_id, only),
+                    "outcomes": {},
+                }
+                self.repository.create(_REFRESH_KIND, group, refresh)
+            if refresh["only"] != only:
+                raise RunBlocked("Request key was used with different refresh inputs")
+            outcomes = refresh["outcomes"]
+            for project in refresh["projects"]:
+                project_id = project["id"]
+                if project_id not in outcomes:
+                    outcomes[project_id] = self._refresh_project(project, group, request_key)
+                    self.repository.update(_REFRESH_KIND, group, refresh)
+        jobs = [
+            self.runs.describe(self.repository.get("jobs", job_id), detail=True)
+            for outcome in outcomes.values()
+            for job_id in outcome.get("job_ids", [])
+        ]
+        refused = [outcome["refused"] for outcome in outcomes.values() if "refused" in outcome]
+        return {"group": group, "jobs": jobs, "refused": refused}
+
+    def _refresh_projects(self, client_id: str, only: str) -> list[dict[str, Any]]:
         _, members = self._members(client_id)
-        group = "g-refresh-" + slug(request_key)[:24]
-        jobs = []
+        selected = []
         for project_id in members:
             job = self._newest_improve(project_id)
             pick = (
@@ -271,23 +338,40 @@ class ProcessPortfolio:
             )
             if not pick:
                 continue
-            suggested = self.projects.view(project_id).get("suggested") or {}
-            try:
-                submitted = self.runs.submit(
-                    project_id,
-                    {
-                        "request": "improve",
-                        "state": None,
-                        "whatifs": [None],
-                        "settings": {
-                            "runs": int(suggested.get("runs", 30)),
-                            "seed": int(suggested.get("seed", 7)),
-                        },
-                        "request_key": f"{request_key}:{project_id}",
+            view = self.projects.view(project_id)
+            suggested = view.get("suggested") or {}
+            selected.append(
+                {
+                    "id": project_id,
+                    "label": view["label"],
+                    "settings": {
+                        "runs": suggested.get("runs", 30),
+                        "seed": suggested.get("seed", 7),
                     },
-                    group=group,
-                )
-            except RunBlocked:
-                continue
-            jobs += submitted["jobs"]
-        return {"group": group, "jobs": jobs}
+                }
+            )
+        return selected
+
+    def _refresh_project(
+        self, project: dict[str, Any], group: str, request_key: str
+    ) -> dict[str, Any]:
+        project_id = project["id"]
+        try:
+            submitted = self.runs.submit(
+                project_id,
+                {
+                    "request": "improve",
+                    "state": None,
+                    "whatifs": [None],
+                    "settings": project["settings"],
+                    "request_key": f"{request_key}:{project_id}",
+                },
+                group=group,
+            )
+        except (ValueError, ProcessUnavailable) as exc:
+            detail = str(exc)
+        except KeyError:
+            detail = "The project or one of its inputs is unavailable."
+        else:
+            return {"job_ids": [job["id"] for job in submitted["jobs"]]}
+        return {"refused": {"project": project_id, "label": project["label"], "detail": detail}}

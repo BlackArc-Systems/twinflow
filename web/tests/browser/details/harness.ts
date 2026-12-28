@@ -3,7 +3,6 @@ import type { Page } from "@playwright/test";
 import { fullModel, startFixtures } from "../fixtures";
 
 export { startFixtures };
-export const SCREENS = new URL("./__screens__/", import.meta.url).pathname;
 
 export type Model = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 

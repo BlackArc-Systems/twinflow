@@ -1,5 +1,6 @@
 // One sentence and two buttons (4.1, ImportBar). The state table lives in words.ts.
 import { projectsApi, type Project } from "../api";
+import { ArtifactButton } from "../ArtifactButton";
 import { navigate } from "../routes";
 import type { ImportBarState } from "./words";
 
@@ -16,13 +17,15 @@ export function ImportBar(props: {
         <div className="ws-hint">{state.hint}</div>
       </div>
       <div className="ws-btns">
-        <a
+        <ArtifactButton
+          key={project.id}
           className="ws-btn"
-          href={projectsApi.downloadUrl(project.id)}
-          download
+          path={projectsApi.downloadUrl(project.id)}
+          filename={`${project.id}.zip`}
+          type="application/zip"
         >
           Download the folder
-        </a>
+        </ArtifactButton>
         {state.newRun ? (
           <button
             type="button"

@@ -27,6 +27,7 @@ from twinflow.application.planning import (
     NotFound,
     PlanningError,
     PlanPage,
+    PortfolioEvidence,
     PortfolioRecord,
     PortfolioSimulation,
     RushRecord,
@@ -94,7 +95,7 @@ def list_building_briefs(services: ToolServices, caller: Caller, _: m.NoInput) -
 
 def get_job(services: ToolServices, caller: Caller, data: m.JobIdInput) -> m.JobOutput:
     """One experiment's state and, when completed, its results."""
-    return m.JobOutput.model_validate(services.workspace.repository.get("jobs", data.job_id))
+    return m.JobOutput.model_validate(services.workspace.job(data.job_id))
 
 
 def get_plan(services: ToolServices, caller: Caller, data: m.GetPlanInput) -> PlanPage:
@@ -249,6 +250,25 @@ def solve_portfolio(
         time_budget_seconds=data.time_budget_seconds,
         seed=data.seed,
         pipelines=data.portfolio,
+        artifacts=services.planning_artifacts,
+    )
+
+
+def get_portfolio_evidence(
+    services: ToolServices, caller: Caller, data: m.PortfolioIdInput
+) -> PortfolioEvidence:
+    """Get an original ERP portfolio's verified source and candidate evidence by ID."""
+    return services.planning.get_portfolio_evidence(data.portfolio_id)
+
+
+def replay_erp_portfolio(
+    services: ToolServices, caller: Caller, data: m.ReplayErpPortfolioInput
+) -> PortfolioRecord:
+    """Replay an ERP portfolio from its recorded inputs and compare the decision digests."""
+    return services.planning.replay_erp_portfolio(
+        data.portfolio_id,
+        request_key=data.request_key,
+        caller_id=caller.caller_id,
         artifacts=services.planning_artifacts,
     )
 
@@ -515,8 +535,18 @@ def build_operational_snapshot(
     services: ToolServices, caller: Caller, data: m.BuildOperationalSnapshotInput
 ) -> m.OperationalSnapshotOutput:
     """Reconcile facts known at an aware timestamp."""
-    rules = [dict(rule) for rule in data.freshness_rules]
-    document = services.decisions.snapshot(data.known_at, rules)
+    document = services.decisions.snapshot(data)
+    return m.OperationalSnapshotOutput.model_validate(document)
+
+
+def get_operational_snapshot(
+    services: ToolServices, caller: Caller, data: m.OperationalSnapshotIdInput
+) -> m.OperationalSnapshotOutput:
+    """Read the exact retained operational snapshot and its source provenance."""
+    try:
+        document = services.decisions.operational_snapshot(data.snapshot_id)
+    except KeyError as exc:
+        raise NotFound("Operational snapshot not found") from exc
     return m.OperationalSnapshotOutput.model_validate(document)
 
 
@@ -526,7 +556,7 @@ def propose_action(
     """An evidence-bound dry-run proposal; never authorizes delivery."""
     if services.actions is None:
         raise CapabilityUnavailable("Action proposals are not configured")
-    record = services.actions.propose(data.job_id, dict(data.action))
+    record = services.actions.propose(data.job_id, dict(data.action), caller_id=caller.caller_id)
     return m.ProposalOutput.model_validate(record)
 
 

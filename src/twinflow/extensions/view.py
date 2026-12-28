@@ -34,8 +34,6 @@ from twinflow.engines.step.model import StepModel
 from twinflow.policy import DISPATCH_NAMES
 from twinflow.state.records import Snapshot
 
-_EMPTY: Mapping[str, Any] = MappingProxyType({})
-
 
 def _frozen(values: Mapping[str, Any]) -> Mapping[str, Any]:
     return MappingProxyType(dict(values))
@@ -50,16 +48,16 @@ class ModelFacts:
     """What does not change during a run: the products and their numbers."""
 
     products: tuple[str, ...] = ()
-    family: Mapping[str, str] = field(default=_EMPTY)
-    abc: Mapping[str, str] = field(default=_EMPTY)
-    demand_rate: Mapping[str, float] = field(default=_EMPTY)
-    price: Mapping[str, float] = field(default=_EMPTY)
-    unit_cost: Mapping[str, float] = field(default=_EMPTY)
-    run_rate: Mapping[str, float] = field(default=_EMPTY)
-    max_storage: Mapping[str, int] = field(default=_EMPTY)
-    holding_cost: Mapping[str, float] = field(default=_EMPTY)
-    lost_sale_cost: Mapping[str, float] = field(default=_EMPTY)
-    changeover: Mapping[str, Mapping[str, float]] = field(default=_EMPTY)
+    family: Mapping[str, str] = field(default_factory=dict)
+    abc: Mapping[str, str] = field(default_factory=dict)
+    demand_rate: Mapping[str, float] = field(default_factory=dict)
+    price: Mapping[str, float] = field(default_factory=dict)
+    unit_cost: Mapping[str, float] = field(default_factory=dict)
+    run_rate: Mapping[str, float] = field(default_factory=dict)
+    max_storage: Mapping[str, int] = field(default_factory=dict)
+    holding_cost: Mapping[str, float] = field(default_factory=dict)
+    lost_sale_cost: Mapping[str, float] = field(default_factory=dict)
+    changeover: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
     horizon: int = 0
     line: str | None = None
 

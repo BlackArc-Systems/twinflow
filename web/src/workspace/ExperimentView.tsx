@@ -1,63 +1,111 @@
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
-import { download, workspaceApi, type Experiment, type Scenario } from "./api";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import {
+  ApiError,
+  download,
+  workspaceApi,
+  type Experiment,
+  type Scenario,
+} from "./api";
+import { navigate, routeHref } from "./routes";
+import { WorkspaceLink } from "./WorkspaceLink";
 import { AnswerHero } from "../decision/AnswerHero";
-import { Card, EmptyState, Section, StatusPill } from "../decision/primitives";
+import { Card, Section, StatusPill } from "../decision/primitives";
 import { Icon } from "./Icons";
 import { domainView } from "./domains";
 import { ResultPage } from "./ResultPage";
 
 export function ExperimentView({
+  selectedId,
   jobs,
   scenarios,
   onCancel,
 }: {
+  selectedId: string;
   jobs: Experiment[];
   scenarios: Scenario[];
   onCancel: (id: string) => void;
 }) {
-  const [selectedId, setSelectedId] = useState("");
   const [baseline, setBaseline] = useState("");
-  const job = jobs.find((item) => item.id === selectedId) ?? jobs[0];
-  const comparison = useMutation({
-    mutationFn: () => workspaceApi.compare(baseline, job!.id),
+  const selected = useQuery({
+    queryKey: ["experiment", selectedId],
+    queryFn: async () => {
+      const record = await workspaceApi.job(selectedId);
+      if (record.id !== selectedId)
+        throw new Error("The server returned a different experiment.");
+      return record;
+    },
+    retry: false,
+    refetchInterval: ({ state }) =>
+      !state.error &&
+      ["queued", "running", "cancel_requested"].includes(
+        state.data?.status ?? "",
+      )
+        ? 2000
+        : false,
   });
-  const complete = jobs.filter((item) => item.status === "completed");
-  const { Results } = domainView(job?.result?.domain);
+  const comparison = useMutation({
+    mutationFn: () => workspaceApi.compare(baseline, selectedId),
+  });
+  if (selected.isPending) return <p role="status">Opening experiment…</p>;
+  if (selected.isError) {
+    const code = selected.error instanceof ApiError ? selected.error.status : 0;
+    return (
+      <section>
+        <h1>Experiment unavailable</h1>
+        <p role="alert">
+          {code === 401
+            ? "Sign in to open this experiment."
+            : code === 403
+              ? "You do not have access to this experiment."
+              : code === 404 || code === 410
+                ? "This experiment is missing or has expired."
+                : selected.error.message}
+        </p>
+        {code === 401 && (
+          <WorkspaceLink className="ws-button" href={routeHref("integrations")}>
+            Sign in
+          </WorkspaceLink>
+        )}
+        <button className="ws-button" onClick={() => void selected.refetch()}>
+          Retry
+        </button>
+        <WorkspaceLink className="ws-button" href={routeHref("history")}>
+          Open run history
+        </WorkspaceLink>
+      </section>
+    );
+  }
+  const job = selected.data;
+  if (job.domain === "process")
+    return (
+      <WorkspaceLink
+        className="ws-button"
+        href={routeHref("run-result", { id: job.id })}
+      >
+        Open this process run
+      </WorkspaceLink>
+    );
+  const visible = [
+    job,
+    ...jobs.filter(
+      (item) => item.id !== selectedId && item.domain !== "process",
+    ),
+  ];
+  const complete = visible.filter((item) => item.status === "completed");
+  const { Results } = domainView(job.result?.domain);
   const scenarioName = (item: Experiment) =>
     scenarios.find((scenario) => scenario.id === item.scenario_id)?.name ??
     "Scenario";
-  if (!jobs.length)
-    return (
-      <div className="tf-root">
-        <Section
-          id="decision"
-          eyebrow="Experiments"
-          question="What did we learn?"
-        >
-          <EmptyState
-            title="Your first answer starts with a baseline."
-            body={
-              <p>
-                Load a scenario, then run an experiment. Results and
-                downloadable evidence will appear here.
-              </p>
-            }
-          />
-        </Section>
-      </div>
-    );
   return (
     <div className="ws-experiment-layout">
       <aside className="tf-card ws-job-list">
-        {jobs.map((item) => (
+        {visible.map((item) => (
           <button
             key={item.id}
-            className={job?.id === item.id ? "active" : ""}
-            onClick={() => {
-              setSelectedId(item.id);
-              comparison.reset();
-            }}
+            className={job.id === item.id ? "active" : ""}
+            aria-current={job.id === item.id ? "page" : undefined}
+            onClick={() => navigate("experiments", { id: item.id })}
           >
             <span className={`ws-status-dot ${item.status}`} />
             <div>
@@ -112,6 +160,14 @@ export function ExperimentView({
           }
           hero={<ExperimentHero job={job} onCancel={onCancel} />}
         >
+          {job.status === "completed" && job.scenario_id && job.result && (
+            <WorkspaceLink
+              className="ws-button"
+              href={routeHref("actions", { id: job.id })}
+            >
+              Draft a dry-run proposal
+            </WorkspaceLink>
+          )}
           {job.error && (
             <div className="ws-error" role="alert">
               {job.error}

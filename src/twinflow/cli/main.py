@@ -188,6 +188,7 @@ def _build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument("--port", type=int, default=8000)
     serve_parser.add_argument("--models-root", default="examples")
     serve_parser.add_argument("--workspace-root", default=".twinflow-workspace")
+    serve_parser.add_argument("--web-root", help="serve a built React workspace (web/dist)")
     serve_parser.set_defaults(handler=_handle_serve)
 
     return parser
@@ -702,6 +703,7 @@ def _handle_serve(args: argparse.Namespace) -> int:
             args.models_root,
             "--workspace-root",
             args.workspace_root,
+            *(["--web-root", args.web_root] if args.web_root is not None else []),
         ]
     )
 

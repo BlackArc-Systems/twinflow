@@ -1,7 +1,7 @@
 // Compare: two to six runs side by side against one of them (DESIGN.md workspace-process
 // 4.4). The headline, sentence, cards and metric list come from POST /compare; the pills
 // are worked out here (deltas.ts), so a new compare-with run changes every one of them.
-import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { EmptyState } from "../../decision/primitives";
 import { compare as compareRuns, runsApi, type Compare } from "../api";
 import { navigate, routeHref } from "../routes";
@@ -22,7 +22,6 @@ export function ComparePage(props: { ids: string[]; base: string | null }) {
     queryKey: ["compare", ids, base],
     queryFn: () => compareRuns({ ids, ...(base ? { baseline: base } : {}) }),
     enabled: enough,
-    placeholderData: keepPreviousData,
     refetchInterval: (q) => (going(q.state.data) ? 2000 : false),
   });
   const data = result.data;
@@ -49,7 +48,12 @@ export function ComparePage(props: { ids: string[]; base: string | null }) {
 
   return (
     <section className="ws-page ws-tw ws-compare" aria-label="Compare">
-      <a className="ws-back" href={routeHref("history")}>
+      <a
+        className="ws-back"
+        href={routeHref("history", {
+          project: head.data?.project ?? undefined,
+        })}
+      >
         ← Run history
       </a>
       {!enough && (
@@ -62,11 +66,20 @@ export function ComparePage(props: { ids: string[]; base: string | null }) {
             }
             body={
               <p>
-                <a href={routeHref("history")}>Open Run history</a>
+                <a
+                  href={routeHref("history", {
+                    project: head.data?.project ?? undefined,
+                  })}
+                >
+                  Open Run history
+                </a>
               </p>
             }
           />
         </div>
+      )}
+      {enough && result.isPending && (
+        <p role="status">Checking comparison inputs…</p>
       )}
       {(result.error || rerun.error) && (
         <div className="ws-error" role="alert">
@@ -77,6 +90,7 @@ export function ComparePage(props: { ids: string[]; base: string | null }) {
         <Comparison
           compare={data}
           project={head.data?.project_label ?? null}
+          projectId={head.data?.project ?? undefined}
           busy={rerun.isPending}
           onBase={(id) =>
             navigate("compare", { ids, base: id }, { replace: true })
@@ -91,6 +105,7 @@ export function ComparePage(props: { ids: string[]; base: string | null }) {
 function Comparison(props: {
   compare: Compare;
   project: string | null;
+  projectId?: string;
   busy: boolean;
   onBase: (id: string) => void;
   onRerun: (m: Compare["mismatches"][number]) => void;
@@ -117,7 +132,7 @@ function Comparison(props: {
         runs={compare.runs}
         value={base}
         onChange={props.onBase}
-        onAdd={() => navigate("history")}
+        onAdd={() => navigate("history", { project: props.projectId })}
       />
       {compare.mismatches.length > 0 && (
         <section className="ws-cmp-sec" aria-labelledby="ws-before">
@@ -153,6 +168,9 @@ function Comparison(props: {
               <MetricBars compare={compare} base={base} />
             </section>
           )}
+          {allForecast && !compare.jobs && (
+            <p>Order-level differences are unavailable for these forecasts.</p>
+          )}
           {allForecast && compare.jobs && (
             <section className="ws-cmp-sec" aria-labelledby="ws-jobs">
               <span className="ws-eyebrow ws-meta">
@@ -167,13 +185,19 @@ function Comparison(props: {
                 <JobGrid compare={compare} base={base} />
               ) : (
                 <p className="ws-hint">
-                  {unitCap} come out the same in every run.
+                  {compare.jobs_same
+                    ? unitCap + " have the same status in every run."
+                    : "No order statuses are available."}
                 </p>
               )}
             </section>
           )}
         </>
       )}
+      <p className="ws-hint">
+        Process runs cannot be used for dry-run proposals yet. Action review
+        requires a completed scenario experiment.
+      </p>
     </>
   );
 }

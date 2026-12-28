@@ -5,6 +5,7 @@
     "vite.process.config.ts",
     "package-lock.json",
     "scripts/inline-report.mjs",
+    "scripts/offline-config.ts",
     "src/index.css"
   ],
   "dirs": ["src/decision", "src/process"]

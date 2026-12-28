@@ -36,6 +36,7 @@ def parse_event(record: Mapping[str, Any]) -> OperationalEvent:
     if missing:
         raise EventValidationError(f"missing required fields: {', '.join(missing)}")
     identifiers = {name: _identifier(record[name], name) for name in required[:3] + required[5:8]}
+    site_id = _identifier(record["site_id"], "site_id") if "site_id" in record else ""
     payload_value = record["payload"]
     if not isinstance(payload_value, dict) or not all(
         isinstance(key, str) for key in payload_value
@@ -65,6 +66,7 @@ def parse_event(record: Mapping[str, Any]) -> OperationalEvent:
         supersedes_event_id=supersedes,
         raw_record=canonical,
         raw_digest=hashlib.sha256(canonical.encode()).hexdigest(),
+        site_id=site_id,
     )
 
 

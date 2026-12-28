@@ -7,16 +7,17 @@ import {
   type PortfolioLinks,
 } from "../../process/portfolio/PortfolioView";
 import { routeHref } from "../routes";
+import { WorkspaceLink } from "../WorkspaceLink";
 import { ClientHeader, clientCounts, type RefreshOnly } from "./ClientHeader";
 
-export function clientLinks(clientId: string): PortfolioLinks {
+function clientLinks(client: string): PortfolioLinks {
   return {
     process: (row) =>
       row.project
         ? routeHref("projects", { id: row.project })
         : (row.report_href ?? ""),
     run: (id) => routeHref("run-result", { id }),
-    role: (role) => routeHref("history", { client: clientId, role }),
+    role: (role) => routeHref("history", { client, role }),
     fix: (project) => routeHref("projects", { id: project }),
   };
 }
@@ -62,12 +63,20 @@ export function ClientView(props: {
           />
         </div>
       ) : (
-        <PortfolioView
-          model={model}
-          mode="app"
-          links={clientLinks(props.clientId)}
-          onRunAgain={props.running ? undefined : props.onRunAgain}
-        />
+        <>
+          <WorkspaceLink
+            className="ws-btn"
+            href={routeHref("history", { client: props.clientId })}
+          >
+            View client run history
+          </WorkspaceLink>
+          <PortfolioView
+            model={model}
+            mode="app"
+            links={clientLinks(props.clientId)}
+            onRunAgain={props.running ? undefined : props.onRunAgain}
+          />
+        </>
       )}
     </>
   );
