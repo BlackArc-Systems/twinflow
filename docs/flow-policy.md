@@ -116,6 +116,23 @@ records of `twinflow.alerts`, ready to pass to the reports.
 - `run_report.many_late_on_time`: "many late" when the share of orders on time is under this.
 - `forecast.many_late_share`: "many late" when more than this share of the jobs is likely late.
 
+The caller passes each record to its report. Nothing reads a policy by itself, and no command or
+service passes one yet.
+
+| Record | Pass it to | What follows it |
+|---|---|---|
+| `run_report` | `write_run_report(folder, records.run_report)`, `write_sweep_report(folder, records.run_report)` | late, at risk, choke point, next to choke, "many late", and which tested change ranks first (`small_gain`) |
+| `stock` | `with_alerts(project, records.stock)` in `twinflow.extensions.analysis`, before `race` | the low stock line, the cautions, touchy rules, the longer check, and the low and high bands of the state map |
+| `forecast` | `run_project(..., limits=records.forecast)` | the late list, the likely late and at risk counts, "many late" |
+
+- Race the project that `with_alerts` returns. The state map is counted while the race runs, so a
+  record passed only to `write_race_report(alerts=...)` changes the low stock line and the cautions
+  but not the bands. `with_alerts` also puts the limits in the stored `scenario.json`.
+- `high_cover_days` is read by the bands of the `family` view and by the inventory grid only.
+- With no policy limit set, each report is the same as without a policy.
+- Known limit: the race page has a fixed note that a rule is touchy when the gap is "more than a
+  quarter" of its best profit. The touchy mark follows `touchy_spread`, but that note does not.
+
 ## Engine options that the policy sets
 
 | Option | Home | Meaning |

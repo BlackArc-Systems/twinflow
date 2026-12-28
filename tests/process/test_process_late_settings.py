@@ -17,6 +17,7 @@ from process_records_fixture import canvas, facts, overlay, run
 
 from twinflow import process
 from twinflow.alerts import ForecastLimits
+from twinflow.flow import alert_records
 from twinflow.process.analysis import forecast
 from twinflow.process.results import build_results
 from twinflow.process.run import _forecast_metrics, run_project
@@ -133,3 +134,44 @@ def test_a_project_run_counts_late_jobs_by_the_passed_limits(tmp_path: Path) -> 
     everyone = metrics(ForecastLimits(late_chance=0.0, risk_chance=0.0, many_late=0.5))
     assert everyone["likely_late"] == everyone["on_time_of"] == 4
     assert metrics(None)["likely_late"] < 4
+
+
+@pytest.mark.parametrize(
+    ("limits", "figure"),
+    [
+        ({"late_chance": 0, "risk_chance": 0}, "likely_late"),
+        ({"risk_chance": 0}, "at_risk"),
+        ({"late_chance": 0, "risk_chance": 0, "many_late_share": 1}, "level"),
+    ],
+)
+def test_a_forecast_follows_the_limits_of_a_policy(
+    tmp_path: Path, limits: dict[str, float], figure: str
+) -> None:
+    target = tmp_path / "project"
+    shutil.copytree(Path(__file__).parent / "fixtures" / "project", target)
+
+    def forecast_under(**chosen: float) -> dict[str, Any]:
+        policy = {"id": "shop", "version": 1, "alerts": {"forecast": chosen}}
+        records = alert_records(policy, forecast=process.forecast_limits(target))
+        state = Path("state.yaml")
+        return run_project(
+            target,
+            request="forecast",
+            state=state,
+            whatifs=[],
+            runs=2,
+            seed=7,
+            limits=records.forecast,
+        )
+
+    def shown(doc: dict[str, Any]) -> Any:
+        return doc["level"] if figure == "level" else doc["metrics"][figure]
+
+    plain = run_project(
+        target, request="forecast", state=Path("state.yaml"), whatifs=[], runs=2, seed=7
+    )
+    assert forecast_under() == plain
+    without = (
+        {k: v for k, v in limits.items() if k != "many_late_share"} if (figure == "level") else {}
+    )
+    assert shown(forecast_under(**limits)) != shown(forecast_under(**without))

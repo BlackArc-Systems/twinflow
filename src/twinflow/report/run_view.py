@@ -193,7 +193,7 @@ class _Builder:
                 "room": room,
                 "late_chance": late_chance,
                 "status": status,
-                "reason": self.reason(status, room, order_steps, choke),
+                "reason": self.reason(status, room, late_chance, order_steps, choke),
             }
             if order_steps:
                 row["steps"] = order_steps
@@ -215,9 +215,11 @@ class _Builder:
         self,
         status: str,
         room: float | None,
+        late_chance: float | None,
         steps: Sequence[Mapping[str, Any]],
         choke: str | None,
     ) -> str:
+        """One sentence on the order; under any limits it says only what the runs show."""
         where = self.longest_wait(steps)
         name = self.lower(str(where["label"])) if where else None
         if status == "unfinished":
@@ -225,8 +227,13 @@ class _Builder:
         if room is None:
             return "No due time, so it cannot be late."
         if status == "late":
+            often = "most"
+            if late_chance is not None and late_chance < DEFAULT_REPORT_ALERTS.late_chance:
+                often = f"{round(late_chance * 100)}% of"
             first = (
-                f"Likely {self.amount(room, 1)} late." if room < 0 else "Late in most test runs."
+                f"Likely {self.amount(room, 1)} late."
+                if room < 0
+                else f"Late in {often} test runs."
             )
             return f"{first} It waits in line at the {name}." if name else first
         if status == "risk":
@@ -236,6 +243,8 @@ class _Builder:
                 else f"Likely {self.amount(room, 1)} late."
             )
             return f"{first} It waits in line at the {name}." if name else first
+        if room < 0 and (late_chance or 0.0) >= DEFAULT_REPORT_ALERTS.risk_chance:
+            return f"Likely {self.amount(room, 1)} late."  # fine only by a raised risk limit
         first = f"Done {self.amount(room, 0)} early."
         if where and where["centre"] != choke:
             return f"{first} The {name} has room."

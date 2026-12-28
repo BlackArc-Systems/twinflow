@@ -12,7 +12,8 @@ from typing import Any
 
 import pytest
 
-from twinflow.report import write_run_report
+from twinflow.flow import alert_records
+from twinflow.report import write_run_report, write_sweep_report
 from twinflow.report.report_alerts import RunReportSettings
 from twinflow.report.run_view import run_view_model
 from twinflow.report.sweep_view import sweep_view_model
@@ -129,3 +130,58 @@ def test_the_written_pages_take_the_settings(folder: Path, monkeypatch: pytest.M
 def test_settings_that_contradict_are_refused(changes: dict[str, float]) -> None:
     with pytest.raises(ValueError, match="must"):
         RunReportSettings(**changes)
+
+
+# --- from the policy to the page -----------------------------------------------------------------
+
+
+def _under(**limits: float) -> RunReportSettings:
+    """The run report limits of a policy that sets these."""
+    return alert_records({"id": "shop", "version": 1, "alerts": {"run_report": limits}}).run_report
+
+
+@pytest.mark.parametrize(
+    ("limits", "words"),
+    [
+        ({"late_chance": 0.4}, '"status":"late"'),
+        ({"risk_chance": 0.45}, "All 2 orders have room."),
+        ({"choke_busy": 0.97}, "No step is a choke point."),
+        ({"next_busy": 0.85}, "The mill is the choke point."),
+        ({"many_late_on_time": 0.9}, "orders are likely late."),
+    ],
+)
+def test_the_run_page_follows_the_policy(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, limits: dict[str, float], words: str
+) -> None:
+    monkeypatch.delenv("TWINFLOW_WORKSPACE_ROOT", raising=False)
+    today = write_run_report(folder).read_bytes()
+    assert write_run_report(folder, _under()).read_bytes() == today
+    chosen = write_run_report(folder, _under(**limits)).read_bytes()
+    assert chosen != today
+    assert words in json.dumps(
+        run_view_model(folder, alerts=_under(**limits)), separators=(",", ":")
+    )
+
+
+def test_the_sweep_page_follows_the_policy(sweep: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TWINFLOW_WORKSPACE_ROOT", raising=False)
+    today = write_sweep_report(sweep).read_bytes()
+    assert write_sweep_report(sweep, _under()).read_bytes() == today
+    assert write_sweep_report(sweep, _under(small_gain=0.05)).read_bytes() != today
+
+
+def _reason(folder: Path, finish: float, **limits: float) -> str:
+    """What the page says of wo-1, late in 4 of 10 runs, with this mean finish (due 3600 s)."""
+    intervals = json.loads((folder / "intervals.json").read_text())
+    intervals["completion_by_order"]["wo-1"] = _span(finish)
+    (folder / "intervals.json").write_text(json.dumps(intervals), encoding="utf-8")
+    model = run_view_model(folder, alerts=_under(**limits))
+    return str({o["id"]: o["reason"] for o in model["orders"]}["wo-1"])
+
+
+def test_a_low_late_limit_does_not_claim_most_of_the_runs(folder: Path) -> None:
+    assert _reason(folder, 3000.0, late_chance=0.4) == "Late in 40% of test runs."
+
+
+def test_a_high_risk_limit_does_not_call_a_late_order_early(folder: Path) -> None:
+    assert _reason(folder, 4200.0, risk_chance=0.45).startswith("Likely 10.0 min late.")

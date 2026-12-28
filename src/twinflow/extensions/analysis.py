@@ -34,6 +34,7 @@ import math
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -53,7 +54,7 @@ from twinflow.extensions.race import rank_by_day as _rank_by_day
 from twinflow.extensions.stock_alerts import DEFAULT_ALERTS, StockAlertSettings
 from twinflow.extensions.view import ModelFacts
 from twinflow.report import theme
-from twinflow.state.groups import GroupedView, Level, StockGroups
+from twinflow.state.groups import GroupedView, Level, StockGroups, default_views
 from twinflow.state.markov import MarkovChain
 from twinflow.state.records import LEDGER_PARTS, Move, Snapshot
 
@@ -230,6 +231,25 @@ def with_horizon(project: Project, horizon: int) -> Project:
         raise ValueError("a custom engine sets its own horizon; change it in the capsule")
     model: StepModel = dataclasses.replace(project.model, horizon=horizon)
     return dataclasses.replace(project, model=model, facts=ModelFacts.from_step_model(model))
+
+
+def with_alerts(project: Project, alerts: StockAlertSettings) -> Project:
+    """The same project under other stock and report limits, such as those of a policy.
+
+    Race the project this returns: the bands of the state map are fixed when the race runs.
+    The limits also go into the capsule, so a stored race names the numbers in force."""
+    if alerts == project.config.alerts:
+        return project
+    limits = dataclasses.asdict(alerts)
+    named = {f"experiment.alerts.{name}": value for name, value in limits.items()}
+    return dataclasses.replace(
+        project,
+        capsule=project.capsule.edit(
+            "/experiment", {**project.capsule.experiment, "alerts": limits}
+        ),
+        config=dataclasses.replace(project.config, values={**project.config.values, **named}),
+        views=MappingProxyType({**project.views, **default_views(alerts)}),
+    )
 
 
 def horizon_table(
@@ -795,5 +815,6 @@ __all__ = [
     "run_episodes",
     "tuning_summary",
     "tuning_trials",
+    "with_alerts",
     "with_horizon",
 ]
