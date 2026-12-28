@@ -28,6 +28,7 @@ from twinflow.scheduling.explain import (
     order_facts,
 )
 from twinflow.scheduling.features import problem_features
+from twinflow.scheduling.figures import PlanFigures, plan_figures
 from twinflow.scheduling.flow_control.buffers import (
     BufferRatioMissing,
     BufferSettings,
@@ -37,10 +38,23 @@ from twinflow.scheduling.flow_control.buffers import (
     Zone,
     buffer_size,
     buffer_status,
+    release_date,
     threat_level,
     work_left,
     work_time,
     zone,
+)
+from twinflow.scheduling.flow_control.dispatch_list import (
+    CenterStep,
+    DispatchRow,
+    dispatch_rows,
+    worst_first,
+)
+from twinflow.scheduling.flow_control.promise import (
+    DrumLane,
+    Promise,
+    drum_lanes,
+    promise_date,
 )
 from twinflow.scheduling.flow_control.readiness import (
     FinishedJob,
@@ -48,6 +62,21 @@ from twinflow.scheduling.flow_control.readiness import (
     StepActual,
     StepData,
     readiness_report,
+)
+from twinflow.scheduling.flow_control.relax import CenterLoad, center_loads
+from twinflow.scheduling.flow_control.release import (
+    MissingItem,
+    ReleaseReason,
+    ReleaseRow,
+    WaitingOrder,
+    release_rows,
+)
+from twinflow.scheduling.flow_control.rope import (
+    DrumSlot,
+    UnknownDrum,
+    drum_slots,
+    rope_date,
+    rope_settings,
 )
 from twinflow.scheduling.kernel.id_order import IdOrder, id_key
 from twinflow.scheduling.learning.ktable import KTable, as_k_lookup
@@ -114,7 +143,7 @@ from twinflow.scheduling.model import (
     request_json_schema,
 )
 from twinflow.scheduling.objectives import SENSE, evaluate, primary_kind, rank
-from twinflow.scheduling.overrides import apply_overrides
+from twinflow.scheduling.overrides import apply_overrides, jobs_with_kept_starts
 from twinflow.scheduling.portfolio.api import (
     get_pareto_menu,
     insert_rush_order,
@@ -149,7 +178,12 @@ __all__ = [
     "BufferStatus",
     "Calendar",
     "Candidate",
+    "CenterLoad",
+    "CenterStep",
     "CompiledProblem",
+    "DispatchRow",
+    "DrumLane",
+    "DrumSlot",
     "EpsilonBound",
     "EpsilonConstraint",
     "ExcludeMachineOverride",
@@ -182,6 +216,7 @@ __all__ = [
     "MenuEntry",
     "MethodParams",
     "MismatchTerm",
+    "MissingItem",
     "MovedForward",
     "ObjectiveKind",
     "ObjectiveSpec",
@@ -195,6 +230,7 @@ __all__ = [
     "OvertimeInterval",
     "Pin",
     "Pipeline",
+    "PlanFigures",
     "PortfolioResult",
     "Precedence",
     "PreferMachineOverride",
@@ -203,7 +239,10 @@ __all__ = [
     "PriorityOverride",
     "Problem",
     "ProcessingOption",
+    "Promise",
     "Readiness",
+    "ReleaseReason",
+    "ReleaseRow",
     "RestartRule",
     "Schedule",
     "ScheduleIssue",
@@ -217,10 +256,12 @@ __all__ = [
     "SplitOverride",
     "StepActual",
     "StepData",
+    "UnknownDrum",
     "UnknownSolverError",
     "VerificationResult",
     "Wait",
     "WaitCause",
+    "WaitingOrder",
     "WeightClass",
     "WeightedSum",
     "WeightedTerm",
@@ -231,26 +272,37 @@ __all__ = [
     "available_solvers",
     "buffer_size",
     "buffer_status",
+    "center_loads",
     "churn_percent",
     "default_profile",
+    "dispatch_rows",
+    "drum_lanes",
+    "drum_slots",
     "evaluate",
     "get_pareto_menu",
     "get_solver",
     "id_key",
     "insert_rush_order",
     "is_registered_solver",
+    "jobs_with_kept_starts",
     "late_causes",
     "late_facts",
     "late_jobs",
     "load_profile",
     "order_facts",
     "parse_request",
+    "plan_figures",
     "primary_kind",
     "problem_features",
+    "promise_date",
     "rank",
     "readiness_report",
+    "release_date",
+    "release_rows",
     "request_json_schema",
     "resolve_with_overrides",
+    "rope_date",
+    "rope_settings",
     "round_up_seconds",
     "solve",
     "solve_portfolio",
@@ -263,5 +315,6 @@ __all__ = [
     "verify",
     "work_left",
     "work_time",
+    "worst_first",
     "zone",
 ]

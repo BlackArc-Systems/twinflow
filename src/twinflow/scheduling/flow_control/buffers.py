@@ -5,7 +5,8 @@ or a fixed time, so it keeps its size while work gets done. Vendor time adds no 
 
 The spare time is what is left between now and the latest start that still meets the due date.
 That start is found by walking back from the due date through the open steps, each in its own
-calendar and a vendor step in clock time. The share used is 1 - spare time / buffer.
+calendar and a vendor step in clock time. When the route has branches, the path that has to start
+first rules. The share used is 1 - spare time / buffer, and the order is released when it is 0.
 """
 
 from __future__ import annotations
@@ -13,14 +14,18 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from graphlib import TopologicalSorter
 from typing import Literal, TypeAlias
 
 from twinflow.scheduling.calendar_math import Intervals, finish_after_work, work_seconds
+from twinflow.scheduling.setups import round_up_seconds
 
 Zone: TypeAlias = Literal["green", "yellow", "red", "black"]
 
 SHARE_TOLERANCE = 1e-9
 """Shares closer than this are the same, so float noise never moves a zone edge."""
+TIME_TOLERANCE = 1e-7
+"""Seconds below which two times are the same."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -28,7 +33,8 @@ class FlowStep:
     """One step of a route. `center_id` None: the work is at a vendor.
 
     `done_share` is the finished share, 0 to 1. `vendor_seconds` is clock time. `calendar` is
-    the center's working time, None when it is always open.
+    the center's working time, None when it is always open. `predecessors` are the step ids this
+    one follows: None is the step listed before it, `()` is none.
     """
 
     step_id: str
@@ -39,11 +45,15 @@ class FlowStep:
     done_share: float = 0.0
     vendor_seconds: float = 0.0
     calendar: Intervals = None
+    predecessors: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FlowJob:
-    """An order with its whole route in order, finished steps too."""
+    """An order with its whole route, finished steps too and cancelled steps not.
+
+    The order of `steps` matters only for a step that does not name its predecessors.
+    """
 
     job_id: str
     due: float | None
@@ -53,10 +63,16 @@ class FlowJob:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class BufferSettings:
-    """The buffer of every order without its own ratio. `ratio` wins over the fixed time."""
+    """The buffer of every order without its own ratio. `ratio` wins over the fixed time.
+
+    `constraint_buffer_seconds` is the fixed time in front of the drum, read by `rope_date`
+    only. `whole_seconds` rounds a release date up to a whole second.
+    """
 
     ratio: float | None = None
     shipping_buffer_seconds: float | None = None
+    constraint_buffer_seconds: float | None = None
+    whole_seconds: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -80,6 +96,16 @@ class BufferRatioMissing(ValueError):
     def __init__(self, job_id: str) -> None:
         super().__init__(f"{job_id} has no buffer ratio, and the settings give no buffer")
         self.job_id = job_id
+
+
+def route_predecessors(steps: Sequence[FlowStep]) -> dict[str, tuple[str, ...]]:
+    """What each step follows; without names, the step listed before it."""
+    found: dict[str, tuple[str, ...]] = {}
+    previous: tuple[str, ...] = ()
+    for step in steps:
+        found[step.step_id] = previous if step.predecessors is None else step.predecessors
+        previous = (step.step_id,)
+    return found
 
 
 def work_time(job: FlowJob) -> float:
@@ -107,18 +133,35 @@ def buffer_status(job: FlowJob, settings: BufferSettings, at: float) -> BufferSt
     size = buffer_size(job, settings)
     if job.due is None:
         return None
-    open_steps = [step for step in job.steps if step.done_share < 1.0]
-    calendar = next((s.calendar for s in open_steps if s.center_id is not None), None)
     end = max(job.due, at)
-    used = _share_used(_spare_time(open_steps, calendar, at, end), size)
+    start = _ruling_start(job, at, end)
+    spare = -start.short if start.short > 0 else work_seconds(start.calendar, at, start.latest)
+    used = _share_used(spare, size)
     work = work_time(job)
     return BufferStatus(
         buffer_seconds=size,
-        seconds_to_due=work_seconds(calendar, at, end),
+        seconds_to_due=work_seconds(start.calendar, at, end),
         used=used,
         zone=zone(used, past_due=at > job.due),
         threat_level=threat_level(work_left(job) / work if work else 0.0, 1.0 - used),
     )
+
+
+def release_date(job: FlowJob, settings: BufferSettings, at: float) -> float | None:
+    """The moment when none of the buffer is used; None without a due date.
+
+    `-math.inf` when it lies before `at`: the calendars need not reach back to it.
+    """
+    size = buffer_size(job, settings)
+    if job.due is None:
+        return None
+    start = _ruling_start(job, at, max(job.due, at))
+    if start.short > 0:
+        return -math.inf
+    date = _latest_start(start.calendar, start.latest, size)
+    if date is None or date < at - TIME_TOLERANCE:
+        return -math.inf
+    return max(round_up_seconds(date) if settings.whole_seconds else date, at)
 
 
 def zone(used: float, *, past_due: bool = False) -> Zone:
@@ -152,20 +195,53 @@ def _share_used(spare: float, size: float) -> float:
     return 0.0 if spare > 0 else 1.0
 
 
-def _spare_time(
-    open_steps: Sequence[FlowStep], calendar: Intervals, at: float, end: float
-) -> float:
-    """Working time from `at` to the latest start; negative: the time that does not fit."""
-    latest = end
-    for index in range(len(open_steps) - 1, -1, -1):
-        step = open_steps[index]
-        own_calendar = step.calendar if step.center_id is not None else None
-        start = _latest_start(own_calendar, latest, _time_left(step))
-        if start is None or start < at:
-            fits = work_seconds(own_calendar, at, latest)
-            return fits - math.fsum(_time_left(left) for left in open_steps[: index + 1])
-        latest = start
-    return work_seconds(calendar, at, latest)
+@dataclass(frozen=True, slots=True)
+class _Start:
+    """The latest start of the path from one step to the end of the route.
+
+    With `short` above 0 the path does not fit after `at`, by that much. `calendar` is that of
+    the first open plant step on the path.
+    """
+
+    latest: float
+    short: float
+    calendar: Intervals
+
+
+def _ruling_start(job: FlowJob, at: float, end: float) -> _Start:
+    """The start of the path that has to start first, or that is short by the most."""
+    before = route_predecessors(job.steps)
+    followers: dict[str, list[str]] = {step.step_id: [] for step in job.steps}
+    for step_id, earlier in before.items():
+        for previous in earlier:
+            followers[previous].append(step_id)
+    steps = {step.step_id: step for step in job.steps}
+    done = _Start(latest=end, short=0.0, calendar=None)
+    starts: dict[str, _Start] = {}
+    for step_id in reversed(list(TopologicalSorter(before).static_order())):
+        after = min((starts[later] for later in followers[step_id]), key=_urgency, default=done)
+        starts[step_id] = _start_before(steps[step_id], after, at)
+    first = sorted(step_id for step_id, earlier in before.items() if not earlier)
+    return min((starts[step_id] for step_id in first), key=_urgency, default=done)
+
+
+def _urgency(start: _Start) -> tuple[float, float]:
+    return -start.short, start.latest
+
+
+def _start_before(step: FlowStep, after: _Start, at: float) -> _Start:
+    """The latest start of `step`, when the work behind it has to start at `after`."""
+    in_plant = step.center_id is not None
+    hours = step.calendar if in_plant else None
+    calendar = hours if in_plant and step.done_share < 1.0 else after.calendar
+    seconds = _time_left(step)
+    if after.short > 0:
+        return _Start(latest=at, short=after.short + seconds, calendar=calendar)
+    start = _latest_start(hours, after.latest, seconds)
+    if start is None or start < at:
+        missing = max(0.0, seconds - work_seconds(hours, at, after.latest))
+        return _Start(latest=at, short=missing, calendar=calendar)
+    return _Start(latest=start, short=0.0, calendar=calendar)
 
 
 def _latest_start(calendar: Intervals, end: float, seconds: float) -> float | None:
@@ -174,5 +250,5 @@ def _latest_start(calendar: Intervals, end: float, seconds: float) -> float | No
     None when the calendar holds too little time before `end`.
     """
     mirror = None if calendar is None else [(-hi, -lo) for lo, hi in reversed(calendar)]
-    start = finish_after_work(mirror, -end, seconds)
+    start = finish_after_work(mirror, -end, seconds, TIME_TOLERANCE)
     return None if start is None else -start

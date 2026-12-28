@@ -108,6 +108,19 @@ def apply_overrides(request: SolveRequest) -> CompiledProblem:
     )
 
 
+def jobs_with_kept_starts(request: SolveRequest) -> frozenset[str]:
+    """Jobs with a step that a lock or the frozen zone keeps at its start, by their own id."""
+    compiled = apply_overrides(request)
+    pinned = {
+        job.id
+        for job in compiled.problem.jobs
+        for op in job.operations
+        if op.pin is not None and op.pin.earliest_start is not None
+    }
+    split = {whole for whole, parts in compiled.split_map.items() if pinned.intersection(parts)}
+    return frozenset(pinned | split)
+
+
 def _ordered(overrides: Iterable[Override]) -> list[tuple[int, Override]]:
     """Overrides with their request index, sorted by kind rank, then id, then index."""
     indexed = list(enumerate(overrides))
